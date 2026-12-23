@@ -313,7 +313,7 @@ export default async function (callbackQuery, ctx) {
             '📋 Upload workflow\n\n' +
             '1. Start with Add Series or /aseries.\n' +
             '2. Choose whether the season has multiple parts. For parts, send identifiers such as 1.1 and 1.2; upload and confirm each part separately.\n' +
-            '3. Send files in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+            '3. Send files in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
             '4. Send /done to review the batch.\n' +
             '5. Review the list and warnings.\n' +
             '6. Send /confirm to publish, or /discard to abandon the batch.\n' +
@@ -655,7 +655,7 @@ export default async function (callbackQuery, ctx) {
               `Series: ${result.series.title}\n` +
               `Season: ${result.section.seasonNumber}\n` +
               `Quality: ${result.section.quality}\n\n` +
-              'Send the episode files in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+              'Send the episode files in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
               'Send /done when finished to review the batch.\n' +
               'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
               'Nothing will be published until you send /confirm.' +
@@ -936,7 +936,7 @@ export default async function (callbackQuery, ctx) {
           `📦 Season ${draft.seasonNumber} — Part ${nextPartNumber} upload prepared\n\n` +
             `Series: ${result.series.title}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files for this part in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+            'Send the episode files for this part in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
             'Send /done to review this part, then /confirm to publish it.\n' +
             'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'After confirmation, you can add another part or finish part entry.',
@@ -1039,7 +1039,7 @@ export default async function (callbackQuery, ctx) {
           `Series: ${result.series.title}\n` +
           `Season: ${result.section.seasonNumber}\n` +
           `Quality: ${result.section.quality}\n\n` +
-          'Send the episode files in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+          'Send the episode files in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
           'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
           'Nothing will be published until you send /confirm.',
         { inline_keyboard: [] },
@@ -1113,7 +1113,7 @@ export default async function (callbackQuery, ctx) {
               ? `Part: ${result.section.partNumber}\n`
               : '') +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the replacement episode files in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+            'Send the replacement episode files in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
             'Send /done to review the batch, then /confirm to publish it.\n' +
             'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'The existing published episodes remain available until confirmation.' +
@@ -1269,7 +1269,7 @@ export default async function (callbackQuery, ctx) {
             `Status: ${result.series.status.toUpperCase()}\n` +
             `Season: ${result.section.seasonNumber}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
+            'Send the episode files in this private chat. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
             'When finished, send /done to review the batch.\n' +
             'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'Nothing will be published until you explicitly confirm it.',

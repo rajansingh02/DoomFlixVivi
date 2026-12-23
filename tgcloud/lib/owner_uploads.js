@@ -6,6 +6,7 @@ import {
   beginUploadCopy,
   finishUploadCopy,
   getUploadSession,
+  reserveUploadAcknowledgement,
   setUploadSessionToReviewIfIdle,
 } from './sessions.js';
 import {
@@ -17,6 +18,7 @@ import {
 import { updateUploadProgressMessage } from './upload_progress.js';
 
 const MAX_COPY_ATTEMPTS = 4;
+const MAX_ACKNOWLEDGEMENT_ATTEMPTS = 5;
 
 function wait(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -57,6 +59,51 @@ async function copyMessageWithRetry(params, sourceMessageId) {
   }
 
   throw new Error('Vault copy retry limit reached.');
+}
+
+async function sendUploadAcknowledgement(
+  chatId,
+  sourceMessageId,
+  text,
+  sendAt,
+) {
+  const initialDelay = Math.max(0, sendAt - Date.now());
+  if (initialDelay > 0) {
+    await wait(initialDelay);
+  }
+
+  for (
+    let attempt = 1;
+    attempt <= MAX_ACKNOWLEDGEMENT_ATTEMPTS;
+    attempt += 1
+  ) {
+    try {
+      return await api.sendMessage({
+        chat_id: chatId,
+        text,
+        reply_to_message_id: sourceMessageId,
+        allow_sending_without_reply: true,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof BotApiError) ||
+        error.code !== 429 ||
+        attempt === MAX_ACKNOWLEDGEMENT_ATTEMPTS
+      ) {
+        throw error;
+      }
+
+      const retryAfter = Number(error.parameters?.retry_after);
+      if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
+        throw error;
+      }
+
+      const stagger = ((sourceMessageId % 19) + 1) * 50;
+      await wait(Math.ceil(retryAfter * 1000) + stagger);
+    }
+  }
+
+  throw new Error('File acknowledgment retry limit reached.');
 }
 
 function getEpisodeMedia(message) {
@@ -172,7 +219,7 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  let progressWarning;
+  let failureDescription;
   let saved = false;
 
   try {
@@ -227,13 +274,14 @@ export async function handleOwnerEpisodeUpload(message) {
           );
         }
 
-        progressWarning = cleanupSucceeded
-          ? `Could not save ${media.fileName}: its vault copy was removed after a database error.`
-          : `Could not save ${media.fileName}: metadata failed and the vault copy may be untracked.`;
+        failureDescription = cleanupSucceeded
+          ? `The vault copy was removed after metadata failed: ${reason}`
+          : `Metadata failed and the vault copy may be untracked: ${reason}`;
         console.warn('Episode metadata could not be saved.', error);
       }
     } catch (error) {
       const reason = getErrorDescription(error);
+      failureDescription = reason;
       try {
         await recordUploadFailure({
           sessionId: session.id,
@@ -247,36 +295,37 @@ export async function handleOwnerEpisodeUpload(message) {
           failureError,
         );
       }
+    }
 
-      progressWarning = `Could not copy ${media.fileName}: ${reason}`;
+    let sendAt = Date.now();
+    try {
+      sendAt = await reserveUploadAcknowledgement(session.id, userId);
+    } catch (error) {
+      console.error('Could not reserve a file acknowledgment slot.', error);
+    }
+
+    const acknowledgementText = saved
+      ? `✅ Saved to database channel and recorded: ${media.fileName}`
+      : `❌ Not saved: ${media.fileName}\nReason: ${failureDescription ?? 'Unknown error'}`;
+
+    try {
+      await sendUploadAcknowledgement(
+        chat.id,
+        message.message_id,
+        acknowledgementText,
+        sendAt,
+      );
+    } catch (error) {
+      console.error('Could not send the per-file upload acknowledgment.', error);
     }
   } finally {
-    let completion;
     try {
-      completion = await finishUploadCopy(session.id, userId, saved);
+      await finishUploadCopy(session.id, userId);
     } catch (error) {
-      progressWarning ??=
-        'The upload processing state could not be updated. Use /stop if the batch remains stuck.';
       console.error(
         'Could not release the active upload processing slot.',
         error,
       );
-    }
-
-    let shouldUpdateProgress = Boolean(progressWarning);
-    shouldUpdateProgress ||=
-      completion?.inFlightUploads === 0 ||
-      (saved && completion?.savedUploads % 5 === 0);
-
-    if (shouldUpdateProgress) {
-      try {
-        await updateUploadProgressMessage(session, 'uploading', progressWarning);
-      } catch (error) {
-        console.warn(
-          'Episode processing finished, but the upload progress message could not be updated.',
-          error,
-        );
-      }
     }
   }
 
@@ -313,35 +362,17 @@ export async function handleOwnerUploadCommand(message) {
   try {
     let currentSession = await getUploadSession(session.id, userId);
     if (currentSession?.inFlightUploads > 0) {
-      try {
-        await updateUploadProgressMessage(session);
-      } catch (error) {
-        console.warn(
-          'Could not refresh upload progress while files are processing.',
-          error,
-        );
-      }
-
       await api.sendMessage({
         chat_id: chat.id,
         text:
-          `${currentSession.inFlightUploads} file(s) are still being copied or saved. ` +
-          'This batch is still open; wait for the progress card to update, then retry /done.',
+          `${currentSession.inFlightUploads} file(s) are still being copied, saved, or acknowledged. ` +
+          'Wait for their individual replies, then retry /done.',
       });
       return true;
     }
 
     const failures = await getUnresolvedUploadFailures(session.id);
     if (failures.length > 0) {
-      try {
-        await updateUploadProgressMessage(session);
-      } catch (error) {
-        console.warn(
-          'Could not refresh upload progress with failed files.',
-          error,
-        );
-      }
-
       const failedFiles = failures
         .slice(0, 10)
         .map((failure) => `• ${failure.fileName}: ${failure.reason}`)

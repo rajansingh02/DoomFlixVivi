@@ -51,9 +51,8 @@ export async function createUploadSession({
     progressMessage = await api.sendMessage({
       chat_id: ownerChatId,
       text:
-        '📥 Upload progress\n' +
-        'Files sent to the database channel and recorded: 0\n\n' +
-        'This card updates every five saved files, when the batch finishes, or if a file fails.',
+        '📥 Upload started\n\n' +
+        'I will send a separate reply after each file is saved. Send /done after all files have a reply.',
     });
   } catch (error) {
     console.warn(
@@ -157,20 +156,15 @@ export async function beginUploadCopy(sessionId, ownerUserId) {
   return result.rowsAffected === 1;
 }
 
-export async function finishUploadCopy(sessionId, ownerUserId, saved) {
+export async function finishUploadCopy(sessionId, ownerUserId) {
   const result = await db.run(
     `UPDATE upload_sessions
      SET in_flight_uploads = MAX(in_flight_uploads - 1, 0),
-         saved_uploads = saved_uploads + :saved,
          updated_at = :now
      WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId
-     RETURNING
-       in_flight_uploads AS inFlightUploads,
-       saved_uploads AS savedUploads`,
+       AND owner_user_id = :ownerUserId`,
     {
       ':now': Math.floor(Date.now() / 1000),
-      ':saved': saved ? 1 : 0,
       ':sessionId': sessionId,
       ':ownerUserId': ownerUserId,
     },
@@ -179,8 +173,37 @@ export async function finishUploadCopy(sessionId, ownerUserId, saved) {
   if (result.rowsAffected !== 1) {
     throw new Error('Could not release the active upload processing slot.');
   }
+}
 
-  return result.rows[0];
+export async function reserveUploadAcknowledgement(sessionId, ownerUserId) {
+  const now = Date.now();
+  const result = await db.run(
+    `UPDATE upload_sessions
+     SET acknowledgement_next_at =
+           MAX(
+             CASE
+               WHEN acknowledgement_next_at IS NULL THEN :now
+               WHEN acknowledgement_next_at < 1000000000000
+                 THEN acknowledgement_next_at * 1000
+               ELSE acknowledgement_next_at
+             END,
+             :now
+           ) + 1100
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId
+     RETURNING acknowledgement_next_at - 1100 AS sendAt`,
+    {
+      ':now': now,
+      ':sessionId': sessionId,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+
+  if (result.rowsAffected !== 1 || !result.rows[0]) {
+    throw new Error('Could not schedule the file acknowledgment.');
+  }
+
+  return result.rows[0].sendAt;
 }
 
 export async function setUploadSessionToReviewIfIdle(
@@ -214,9 +237,8 @@ export async function ensureUploadProgressMessage(session) {
   const progressMessage = await api.sendMessage({
     chat_id: session.ownerChatId,
     text:
-      '📥 Upload progress\n' +
-      'Files sent to the database channel and recorded: 0\n\n' +
-      'This card updates every five saved files, when the batch finishes, or if a file fails.',
+      '📥 Upload started\n\n' +
+      'I will send a separate reply after each file is saved. Send /done after all files have a reply.',
   });
   let result;
   try {
