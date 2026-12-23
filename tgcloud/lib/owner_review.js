@@ -15,6 +15,7 @@ import {
   updateOwnerDraft,
 } from './drafts.js';
 import { STANDARD_QUALITIES } from './owner_series_setup.js';
+import { updateUploadProgressMessage } from './upload_progress.js';
 
 export async function handleOwnerReviewCommand(message) {
   const userId = message.from?.id;
@@ -152,6 +153,15 @@ export async function handleOwnerReviewCommand(message) {
           'Review the batch and try the appropriate confirmation command.',
       });
       return true;
+    }
+
+    try {
+      await updateUploadProgressMessage(session, 'confirmed');
+    } catch (error) {
+      console.warn(
+        'Publication completed, but its progress message could not be updated.',
+        error,
+      );
     }
 
     await api.sendMessage({
@@ -485,6 +495,17 @@ export async function handleOwnerReviewCommand(message) {
       step: 'part_identifier',
       sectionId: null,
     });
+  }
+
+  if (deleteFailures === 0) {
+    try {
+      await updateUploadProgressMessage(session, 'discarded');
+    } catch (error) {
+      console.warn(
+        'Batch was discarded, but its progress message could not be updated.',
+        error,
+      );
+    }
   }
 
   await api.sendMessage({

@@ -241,3 +241,16 @@ export async function analyzeUploadSession(sessionId, ownerUserId) {
     ),
   };
 }
+
+export async function getUploadSessionProgress(sessionId) {
+  return await db
+    .select({
+      fileName: episodes.fileName,
+      episodeNumber: episodes.episodeNumber,
+      uploadOrder: episodes.uploadOrder,
+    })
+    .from(episodes)
+    .where(eq(episodes.sessionId, sessionId))
+    .orderBy(asc(episodes.uploadOrder), asc(episodes.id))
+    .all();
+}

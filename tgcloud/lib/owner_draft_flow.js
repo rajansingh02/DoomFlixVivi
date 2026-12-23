@@ -514,17 +514,27 @@ export async function handleOwnerDraftMessage(message) {
         partNumber,
       );
 
-      await api.sendMessage({
-        chat_id: chat.id,
-        text:
-          `📦 Season ${seasonNumber} — Part ${partNumber} upload prepared\n\n` +
-          `Series: ${result.series.title}\n` +
-          `Quality: ${result.section.quality}\n\n` +
-          'Send the episode files for this part in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
-          'Send /done to review this part, then /confirm to publish it.\n' +
-          'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
-          'After confirmation, you can add another part or finish part entry.',
-      });
+      const uploadInstructions =
+        `📦 Season ${seasonNumber} — Part ${partNumber} upload prepared\n\n` +
+        `Series: ${result.series.title}\n` +
+        `Quality: ${result.section.quality}\n\n` +
+        'Send the episode files for this part in this private chat. This progress card updates as each file is saved; wait until the saved count matches your files, then send /done.\n' +
+        'Send /done to review this part, then /confirm to publish it.\n' +
+        'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
+        'After confirmation, you can add another part or finish part entry.';
+
+      if (Number.isSafeInteger(result.session.progressMessageId)) {
+        await api.editMessageText({
+          chat_id: chat.id,
+          message_id: result.session.progressMessageId,
+          text: uploadInstructions,
+        });
+      } else {
+        await api.sendMessage({
+          chat_id: chat.id,
+          text: uploadInstructions,
+        });
+      }
     } catch (error) {
       await api.sendMessage({
         chat_id: chat.id,

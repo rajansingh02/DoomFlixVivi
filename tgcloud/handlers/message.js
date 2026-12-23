@@ -369,19 +369,29 @@ export default async function (message, ctx) {
           quality,
         );
 
-        await api.sendMessage({
-          chat_id: chat.id,
-          text:
-            '♻️ Replacement upload started\n\n' +
-            `Series: ${result.series.title}\n` +
-            `Season: ${result.section.seasonNumber}\n` +
-            `Quality: ${result.section.quality}\n\n` +
-            'Send the replacement episode files here. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
-            'When finished, send /done to review the batch.\n' +
-            'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
-            'The currently published episodes remain available until you confirm the replacement.\n\n' +
-            'To abandon this batch, send /done first, then /discard after the review batch is created.',
-        });
+        const uploadInstructions =
+          '♻️ Replacement upload started\n\n' +
+          `Series: ${result.series.title}\n` +
+          `Season: ${result.section.seasonNumber}\n` +
+          `Quality: ${result.section.quality}\n\n` +
+          'Send the replacement episode files here. This progress card updates as each file is saved; wait until the saved count matches your files, then send /done.\n' +
+          'When finished, send /done to review the batch.\n' +
+          'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
+          'The currently published episodes remain available until you confirm the replacement.\n\n' +
+          'To abandon this batch, send /done first, then /discard after the review batch is created.';
+
+        if (Number.isSafeInteger(result.session.progressMessageId)) {
+          await api.editMessageText({
+            chat_id: chat.id,
+            message_id: result.session.progressMessageId,
+            text: uploadInstructions,
+          });
+        } else {
+          await api.sendMessage({
+            chat_id: chat.id,
+            text: uploadInstructions,
+          });
+        }
       } catch (error) {
         await api.sendMessage({
           chat_id: chat.id,

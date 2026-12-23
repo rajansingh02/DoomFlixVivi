@@ -3,13 +3,13 @@ import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
 import {
   findBlockingUploadSession,
   findActiveUploadSession,
-  reserveUploadAcknowledgementTime,
   setUploadSessionStatus,
 } from './sessions.js';
 import {
   analyzeUploadSession,
   recordCopiedEpisode,
 } from './episodes.js';
+import { updateUploadProgressMessage } from './upload_progress.js';
 
 function getEpisodeMedia(message) {
   if (message.document) {
@@ -41,55 +41,6 @@ function getEpisodeMedia(message) {
   }
 
   return null;
-}
-
-function waitFor(milliseconds) {
-  if (milliseconds <= 0) {
-    return Promise.resolve();
-  }
-
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-async function sendUploadConfirmation({
-  sessionId,
-  ownerUserId,
-  message,
-  chatId,
-  text,
-}) {
-  let acknowledgementAt = await reserveUploadAcknowledgementTime(
-    sessionId,
-    ownerUserId,
-  );
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await waitFor(acknowledgementAt - Date.now());
-
-    try {
-      await api.sendMessage({
-        chat_id: chatId,
-        reply_parameters: { message_id: message.message_id },
-        text,
-      });
-      return;
-    } catch (error) {
-      const retryAfter =
-        error instanceof BotApiError && error.code === 429
-          ? Number(error.parameters?.retry_after)
-          : 0;
-
-      if (!Number.isFinite(retryAfter) || retryAfter <= 0 || attempt === 2) {
-        throw error;
-      }
-
-      acknowledgementAt = await reserveUploadAcknowledgementTime(
-        sessionId,
-        ownerUserId,
-        Date.now() + Math.ceil(retryAfter * 1000) + 250,
-      );
-    }
-  }
 }
 
 export async function handleOwnerEpisodeUpload(message) {
@@ -196,11 +147,9 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  let result;
-
   // Save the copied episode's metadata only after the vault copy succeeds.
   try {
-    result = await recordCopiedEpisode({
+    await recordCopiedEpisode({
       sessionId: session.id,
       ownerUserId: userId,
       fileName: media.fileName,
@@ -234,32 +183,11 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  const warnings = [];
-
-  if (!result.parsed) {
-    warnings.push('Episode number was not recognized; it will need review.');
-  }
-
-  if (result.seasonMismatch) {
-    warnings.push('The filename appears to indicate a different season.');
-  }
-
   try {
-    await sendUploadConfirmation({
-      sessionId: session.id,
-      ownerUserId: userId,
-      message,
-      chatId: chat.id,
-      text:
-        `✅ File received and saved: ${media.fileName}\n` +
-        `Upload order: ${result.uploadOrder}.` +
-        (warnings.length
-          ? `\n\nReview warning:\n${warnings.join('\n')}`
-          : ''),
-    });
+    await updateUploadProgressMessage(session);
   } catch (error) {
     console.warn(
-      'Episode saved, but its per-file confirmation could not be sent.',
+      'Episode saved, but the upload progress message could not be updated.',
       error,
     );
   }
@@ -307,6 +235,14 @@ export async function handleOwnerUploadCommand(message) {
     }
 
     await setUploadSessionStatus(session.id, userId, 'review');
+    try {
+      await updateUploadProgressMessage(session, 'review');
+    } catch (error) {
+      console.warn(
+        'Upload review was ready, but its progress message could not be updated.',
+        error,
+      );
+    }
 
     const flagged = review.episodes.filter(
       (episode) => episode.reviewFlags.length > 0,

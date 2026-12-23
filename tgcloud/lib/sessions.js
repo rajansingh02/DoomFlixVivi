@@ -1,10 +1,9 @@
 
-import { db } from 'sdk';
+import { api, db } from 'sdk';
 import { uploadSessions } from '../schema.js';
 import { and, desc, eq, inArray, or } from 'sdk/db';
 
 export const OPERATION_RECOVERY_DELAY_SECONDS = 300;
-const UPLOAD_ACKNOWLEDGEMENT_INTERVAL_MS = 1100;
 
 export async function createUploadSession({
   mode,
@@ -47,7 +46,82 @@ export async function createUploadSession({
     .returning()
     .run();
 
-  return session;
+  let progressMessage;
+  try {
+    progressMessage = await api.sendMessage({
+      chat_id: ownerChatId,
+      text:
+        '📥 Upload progress\n' +
+        'Files saved: 0\n\n' +
+        'This message updates as each episode file is saved.',
+    });
+  } catch (error) {
+    console.warn(
+      'Upload session was created, but its progress message could not be sent.',
+      error,
+    );
+    return session;
+  }
+
+  let currentSession = session;
+  try {
+    const result = await db.run(
+      `UPDATE upload_sessions
+       SET progress_message_id = :messageId
+       WHERE id = :sessionId
+         AND owner_user_id = :ownerUserId
+         AND progress_message_id IS NULL`,
+      {
+        ':messageId': progressMessage.message_id,
+        ':sessionId': session.id,
+        ':ownerUserId': ownerUserId,
+      },
+    );
+
+    if (result.rowsAffected === 1) {
+      return { ...session, progressMessageId: progressMessage.message_id };
+    }
+
+    currentSession = await getUploadSession(session.id, ownerUserId);
+  } catch (error) {
+    console.warn(
+      'Upload session exists, but its progress message could not be saved.',
+      error,
+    );
+  }
+
+  if (
+    Number.isSafeInteger(currentSession?.progressMessageId) &&
+    currentSession.progressMessageId > 0
+  ) {
+    try {
+      await api.deleteMessage({
+        chat_id: ownerChatId,
+        message_id: progressMessage.message_id,
+      });
+    } catch (error) {
+      console.warn(
+        'Could not remove a duplicate upload progress message.',
+        error,
+      );
+    }
+
+    return currentSession;
+  }
+
+  try {
+    await api.deleteMessage({
+      chat_id: ownerChatId,
+      message_id: progressMessage.message_id,
+    });
+  } catch (error) {
+    console.warn(
+      'Could not remove an unattached upload progress message.',
+      error,
+    );
+  }
+
+  return currentSession ?? session;
 }
 
 export async function findActiveUploadSession(ownerUserId) {
@@ -65,52 +139,81 @@ export async function findActiveUploadSession(ownerUserId) {
     .get();
 }
 
-export async function reserveUploadAcknowledgementTime(
-  sessionId,
-  ownerUserId,
-  notBefore = Date.now(),
-) {
+export async function ensureUploadProgressMessage(session) {
   if (
-    !Number.isSafeInteger(sessionId) ||
-    !Number.isSafeInteger(ownerUserId) ||
-    !Number.isSafeInteger(notBefore)
+    Number.isSafeInteger(session.progressMessageId) &&
+    session.progressMessageId > 0
   ) {
-    throw new Error('Invalid upload acknowledgement identifiers.');
+    return session;
   }
 
-  const earliest = Math.max(Date.now(), notBefore);
-  const result = await db.run(
-    `UPDATE upload_sessions
-     SET acknowledgement_next_at =
-       CASE
-         WHEN acknowledgement_next_at IS NULL
-           OR acknowledgement_next_at + :interval <= :earliest
-           THEN :earliest
-         ELSE acknowledgement_next_at + :interval
-       END
-     WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId
-       AND status NOT IN ('discarding', 'discarded')
-     RETURNING acknowledgement_next_at`,
-    {
-       ':earliest': earliest,
-      ':interval': UPLOAD_ACKNOWLEDGEMENT_INTERVAL_MS,
-      ':sessionId': sessionId,
-      ':ownerUserId': ownerUserId,
-    },
+  const progressMessage = await api.sendMessage({
+    chat_id: session.ownerChatId,
+    text:
+      '📥 Upload progress\n' +
+      'Files saved: 0\n\n' +
+      'This message updates as each episode file is saved.',
+  });
+  let result;
+  try {
+    result = await db.run(
+      `UPDATE upload_sessions
+       SET progress_message_id = :messageId
+       WHERE id = :sessionId
+         AND owner_user_id = :ownerUserId
+         AND status NOT IN ('confirmed', 'discarded')
+         AND progress_message_id IS NULL`,
+      {
+        ':messageId': progressMessage.message_id,
+        ':sessionId': session.id,
+        ':ownerUserId': session.ownerUserId,
+      },
+    );
+  } catch (error) {
+    try {
+      await api.deleteMessage({
+        chat_id: session.ownerChatId,
+        message_id: progressMessage.message_id,
+      });
+    } catch (cleanupError) {
+      console.warn(
+        'Could not remove a progress message after a database error.',
+        cleanupError,
+      );
+    }
+
+    throw error;
+  }
+
+  if (result.rowsAffected === 1) {
+    return { ...session, progressMessageId: progressMessage.message_id };
+  }
+
+  const currentSession = await getUploadSession(
+    session.id,
+    session.ownerUserId,
   );
 
-  const acknowledgementNextAt =
-    result.rows[0]?.acknowledgement_next_at;
-
-  if (
-    result.rowsAffected !== 1 ||
-    !Number.isSafeInteger(acknowledgementNextAt)
-  ) {
-    throw new Error('Could not reserve an upload acknowledgement time.');
+  try {
+    await api.deleteMessage({
+      chat_id: session.ownerChatId,
+      message_id: progressMessage.message_id,
+    });
+  } catch (error) {
+    console.warn(
+      'Could not remove a duplicate upload progress message.',
+      error,
+    );
   }
 
-  return acknowledgementNextAt;
+  if (
+    Number.isSafeInteger(currentSession?.progressMessageId) &&
+    currentSession.progressMessageId > 0
+  ) {
+    return currentSession;
+  }
+
+  throw new Error('Could not attach a progress message to the upload session.');
 }
 
 export async function findReviewUploadSession(ownerUserId) {
