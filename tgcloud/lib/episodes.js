@@ -12,85 +12,58 @@ function normalizeEpisodeNumber(value) {
   return String(Number(value));
 }
 
-export async function recordCopiedEpisode({
+// vault_message_id = 0 means "received, not yet copied to the vault".
+export async function recordPendingEpisode({
   sessionId,
   ownerUserId,
   fileName,
   vaultChatId,
-  vaultMessageId,
   uploadOrder,
 }) {
-  if (
-    typeof fileName !== 'string' ||
-    !fileName.trim() ||
-    !Number.isSafeInteger(vaultMessageId) ||
-    !Number.isSafeInteger(uploadOrder) ||
-    uploadOrder < 1 ||
-    typeof vaultChatId !== 'string' ||
-    !vaultChatId
-  ) {
-    throw new Error('Invalid episode metadata.');
-  }
-
   const parsed = parseEpisodeNumber(fileName);
-
-  const insertResult = await db.run(
+  const params = {
+    ':sessionId': sessionId,
+    ':ownerUserId': ownerUserId,
+    ':fileName': fileName.trim(),
+    ':episodeNumber': parsed?.episodeNumber ?? null,
+    ':vaultChatId': vaultChatId,
+    ':uploadOrder': uploadOrder,
+  };
+  const result = await db.run(
     `INSERT INTO episodes (
-       section_id,
-       session_id,
-       file_name,
-       episode_number,
-       vault_chat_id,
-       vault_message_id,
-       upload_order,
-       published
+       section_id, session_id, file_name, episode_number,
+       vault_chat_id, vault_message_id, upload_order, published
      )
-     SELECT
-       upload_session.section_id,
-       upload_session.id,
-       :fileName,
-       :episodeNumber,
-       :vaultChatId,
-       :vaultMessageId,
-       :uploadOrder,
-       0
-     FROM upload_sessions AS upload_session
-     JOIN sections AS target_section
-       ON target_section.id = upload_session.section_id
-     WHERE upload_session.id = :sessionId
-       AND upload_session.owner_user_id = :ownerUserId
-       AND upload_session.status = 'uploading'
-     RETURNING
-       id,
-       section_id AS sectionId,
-       session_id AS sessionId,
-       file_name AS fileName,
-       episode_number AS episodeNumber,
-       vault_chat_id AS vaultChatId,
-       vault_message_id AS vaultMessageId,
-       upload_order AS uploadOrder,
-       published`,
-    {
-      ':sessionId': sessionId,
-      ':fileName': fileName.trim(),
-      ':episodeNumber': parsed?.episodeNumber ?? null,
-      ':vaultChatId': vaultChatId,
-      ':vaultMessageId': vaultMessageId,
-      ':uploadOrder': uploadOrder,
-      ':ownerUserId': ownerUserId,
-    },
+     SELECT section_id, id, :fileName, :episodeNumber,
+            :vaultChatId, 0, :uploadOrder, 0
+     FROM upload_sessions
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId
+       AND status = 'uploading'
+       AND NOT EXISTS (
+         SELECT 1 FROM episodes
+         WHERE session_id = :sessionId AND upload_order = :uploadOrder
+       )`,
+    params,
   );
-  const episode = insertResult.rows[0];
 
-  if (insertResult.rowsAffected !== 1 || !episode) {
+  if (result.rowsAffected === 1) return;
+
+  // Telegram may redeliver an update; an existing row is fine.
+  const existing = await db
+    .select({ id: episodes.id })
+    .from(episodes)
+    .where(
+      and(
+        eq(episodes.sessionId, sessionId),
+        eq(episodes.uploadOrder, uploadOrder),
+      ),
+    )
+    .get();
+
+  if (!existing) {
     throw new Error('The upload was stopped before this file could be saved.');
   }
-
-  return {
-    episode,
-    parsed,
-    uploadOrder: episode.uploadOrder,
-  };
 }
 
 export async function analyzeUploadSession(sessionId, ownerUserId) {

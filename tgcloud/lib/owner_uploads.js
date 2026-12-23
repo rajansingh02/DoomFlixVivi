@@ -1,110 +1,18 @@
-import { api, BotApiError } from 'sdk';
+import { api } from 'sdk';
 import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
 import {
   findBlockingUploadSession,
   findActiveUploadSession,
-  beginUploadCopy,
-  finishUploadCopy,
   getUploadSession,
-  reserveUploadAcknowledgement,
   setUploadSessionToReviewIfIdle,
 } from './sessions.js';
 import {
   analyzeUploadSession,
   getUnresolvedUploadFailures,
-  recordUploadFailure,
-  recordCopiedEpisode,
+  recordPendingEpisode,
 } from './episodes.js';
 import { updateUploadProgressMessage } from './upload_progress.js';
-
-const MAX_COPY_ATTEMPTS = 4;
-const MAX_ACKNOWLEDGEMENT_ATTEMPTS = 5;
-
-function wait(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-function getErrorDescription(error) {
-  const description =
-    typeof error?.description === 'string'
-      ? error.description
-      : typeof error?.message === 'string'
-        ? error.message
-        : 'Unknown Telegram API error';
-
-  return description.replace(/\s+/g, ' ').slice(0, 250);
-}
-
-async function copyMessageWithRetry(params, sourceMessageId) {
-  for (let attempt = 1; attempt <= MAX_COPY_ATTEMPTS; attempt += 1) {
-    try {
-      return await api.copyMessage(params);
-    } catch (error) {
-      if (
-        !(error instanceof BotApiError) ||
-        error.code !== 429 ||
-        attempt === MAX_COPY_ATTEMPTS
-      ) {
-        throw error;
-      }
-
-      const retryAfter = Number(error.parameters?.retry_after);
-      if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
-        throw error;
-      }
-
-      const stagger = ((sourceMessageId % 7) + 1) * 125;
-      await wait(Math.ceil(retryAfter * 1000) + stagger);
-    }
-  }
-
-  throw new Error('Vault copy retry limit reached.');
-}
-
-async function sendUploadAcknowledgement(
-  chatId,
-  sourceMessageId,
-  text,
-  sendAt,
-) {
-  const initialDelay = Math.max(0, sendAt - Date.now());
-  if (initialDelay > 0) {
-    await wait(initialDelay);
-  }
-
-  for (
-    let attempt = 1;
-    attempt <= MAX_ACKNOWLEDGEMENT_ATTEMPTS;
-    attempt += 1
-  ) {
-    try {
-      return await api.sendMessage({
-        chat_id: chatId,
-        text,
-        reply_to_message_id: sourceMessageId,
-        allow_sending_without_reply: true,
-      });
-    } catch (error) {
-      if (
-        !(error instanceof BotApiError) ||
-        error.code !== 429 ||
-        attempt === MAX_ACKNOWLEDGEMENT_ATTEMPTS
-      ) {
-        throw error;
-      }
-
-      const retryAfter = Number(error.parameters?.retry_after);
-      if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
-        throw error;
-      }
-
-      const stagger = ((sourceMessageId % 19) + 1) * 50;
-      await wait(Math.ceil(retryAfter * 1000) + stagger);
-    }
-  }
-
-  throw new Error('File acknowledgment retry limit reached.');
-}
+import { flushUploadsToVault } from './vault.js';
 
 function getEpisodeMedia(message) {
   if (message.document) {
@@ -208,125 +116,36 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  const claimed = await beginUploadCopy(session.id, userId);
-  if (!claimed) {
+  // Only note the file here: one database write. The vault copy is made in bulk
+  // at /done, so a big batch never queues up behind Telegram rate limits.
+  try {
+    await recordPendingEpisode({
+      sessionId: session.id,
+      ownerUserId: userId,
+      fileName: media.fileName,
+      vaultChatId: VAULT_CHAT_ID,
+      uploadOrder: message.message_id,
+    });
+  } catch (error) {
+    console.error('Could not record the upload.', error);
     await api.sendMessage({
       chat_id: chat.id,
-      text:
-        `This file (${media.fileName}) was not saved because the batch is closing. ` +
-        'Finish reviewing the current batch, then resend it in a new upload if it is missing.',
+      text: `❌ Not saved: ${media.fileName}\nPlease send it again.`,
+      reply_to_message_id: message.message_id,
+      allow_sending_without_reply: true,
     });
     return true;
   }
 
-  let failureDescription;
-  let saved = false;
-
+  // A reaction is a light receipt. If Telegram refuses it, the file is still recorded.
   try {
-    try {
-      const copiedMessage = await copyMessageWithRetry(
-        {
-          chat_id: VAULT_CHAT_ID,
-          from_chat_id: chat.id,
-          message_id: message.message_id,
-        },
-        message.message_id,
-      );
-
-      try {
-        await recordCopiedEpisode({
-          sessionId: session.id,
-          ownerUserId: userId,
-          fileName: media.fileName,
-          vaultChatId: VAULT_CHAT_ID,
-          vaultMessageId: copiedMessage.message_id,
-          uploadOrder: message.message_id,
-        });
-        saved = true;
-      } catch (error) {
-        let cleanupSucceeded = false;
-
-        try {
-          await api.deleteMessage({
-            chat_id: VAULT_CHAT_ID,
-            message_id: copiedMessage.message_id,
-          });
-          cleanupSucceeded = true;
-        } catch (cleanupError) {
-          console.warn(
-            'Could not remove a vault copy after its metadata write failed.',
-            cleanupError,
-          );
-        }
-
-        const reason = getErrorDescription(error);
-        try {
-          await recordUploadFailure({
-            sessionId: session.id,
-            fileName: media.fileName,
-            sourceMessageId: message.message_id,
-            reason: `Episode metadata could not be saved: ${reason}`,
-          });
-        } catch (failureError) {
-          console.error(
-            'Could not record the failed episode upload.',
-            failureError,
-          );
-        }
-
-        failureDescription = cleanupSucceeded
-          ? `The vault copy was removed after metadata failed: ${reason}`
-          : `Metadata failed and the vault copy may be untracked: ${reason}`;
-        console.warn('Episode metadata could not be saved.', error);
-      }
-    } catch (error) {
-      const reason = getErrorDescription(error);
-      failureDescription = reason;
-      try {
-        await recordUploadFailure({
-          sessionId: session.id,
-          fileName: media.fileName,
-          sourceMessageId: message.message_id,
-          reason,
-        });
-      } catch (failureError) {
-        console.error(
-          'Could not record the failed episode upload.',
-          failureError,
-        );
-      }
-    }
-
-    let sendAt = Date.now();
-    try {
-      sendAt = await reserveUploadAcknowledgement(session.id, userId);
-    } catch (error) {
-      console.error('Could not reserve a file acknowledgment slot.', error);
-    }
-
-    const acknowledgementText = saved
-      ? `✅ Saved to database channel and recorded: ${media.fileName}`
-      : `❌ Not saved: ${media.fileName}\nReason: ${failureDescription ?? 'Unknown error'}`;
-
-    try {
-      await sendUploadAcknowledgement(
-        chat.id,
-        message.message_id,
-        acknowledgementText,
-        sendAt,
-      );
-    } catch (error) {
-      console.error('Could not send the per-file upload acknowledgment.', error);
-    }
-  } finally {
-    try {
-      await finishUploadCopy(session.id, userId);
-    } catch (error) {
-      console.error(
-        'Could not release the active upload processing slot.',
-        error,
-      );
-    }
+    await api.setMessageReaction({
+      chat_id: chat.id,
+      message_id: message.message_id,
+      reaction: [{ type: 'emoji', emoji: '👍' }],
+    });
+  } catch (error) {
+    console.warn('Could not react to an uploaded file.', error);
   }
 
   return true;
@@ -360,14 +179,10 @@ export async function handleOwnerUploadCommand(message) {
   }
 
   try {
-    let currentSession = await getUploadSession(session.id, userId);
-    if (currentSession?.inFlightUploads > 0) {
-      await api.sendMessage({
-        chat_id: chat.id,
-        text:
-          `${currentSession.inFlightUploads} file(s) are still being copied, saved, or acknowledged. ` +
-          'Wait for their individual replies, then retry /done.',
-      });
+    let currentSession;
+    const flush = await flushUploadsToVault(session);
+    if (!flush.complete) {
+      await api.sendMessage({ chat_id: chat.id, text: flush.message });
       return true;
     }
 
@@ -405,15 +220,11 @@ export async function handleOwnerUploadCommand(message) {
     const finalized = await setUploadSessionToReviewIfIdle(session.id, userId);
     if (finalized.rowsAffected !== 1) {
       currentSession = await getUploadSession(session.id, userId);
-      if (
-        currentSession?.status === 'uploading' &&
-        currentSession.inFlightUploads > 0
-      ) {
+      if (currentSession?.status === 'uploading') {
         await api.sendMessage({
           chat_id: chat.id,
           text:
-            `${currentSession.inFlightUploads} file(s) started processing while /done was running. ` +
-            'The batch is still open; wait for the progress card to update, then retry /done.',
+            'More files arrived while /done was running. Send /done again.',
         });
       } else {
         await api.sendMessage({

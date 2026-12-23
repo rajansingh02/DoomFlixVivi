@@ -374,7 +374,7 @@ export default async function (message, ctx) {
           `Series: ${result.series.title}\n` +
           `Season: ${result.section.seasonNumber}\n` +
           `Quality: ${result.section.quality}\n\n` +
-          'Send the replacement episode files here. The bot replies separately after each file is saved; wait for every file reply, then send /done.\n' +
+          'Send the replacement episode files here. The bot reacts 👍 to each file it receives. When all are sent, send /done to save them.\n' +
           'When finished, send /done to review the batch.\n' +
           'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
           'The currently published episodes remain available until you confirm the replacement.\n\n' +

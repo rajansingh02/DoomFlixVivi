@@ -404,6 +404,12 @@ export async function handleOwnerReviewCommand(message) {
   }
 
   for (const episode of stagedEpisodes) {
+    // Never copied to the vault, so there is nothing to delete there.
+    if (episode.vaultMessageId === 0) {
+      deletedEpisodeIds.push(episode.id);
+      continue;
+    }
+
     try {
       await api.deleteMessage({
         chat_id: episode.vaultChatId,

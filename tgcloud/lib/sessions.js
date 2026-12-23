@@ -52,7 +52,7 @@ export async function createUploadSession({
       chat_id: ownerChatId,
       text:
         '📥 Upload started\n\n' +
-        'I will send a separate reply after each file is saved. Send /done after all files have a reply.',
+        'Send your files, then /done to save them.',
     });
   } catch (error) {
     console.warn(
@@ -138,74 +138,6 @@ export async function findActiveUploadSession(ownerUserId) {
     .get();
 }
 
-export async function beginUploadCopy(sessionId, ownerUserId) {
-  const result = await db.run(
-    `UPDATE upload_sessions
-     SET in_flight_uploads = in_flight_uploads + 1,
-         updated_at = :now
-     WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId
-       AND status = 'uploading'`,
-    {
-      ':now': Math.floor(Date.now() / 1000),
-      ':sessionId': sessionId,
-      ':ownerUserId': ownerUserId,
-    },
-  );
-
-  return result.rowsAffected === 1;
-}
-
-export async function finishUploadCopy(sessionId, ownerUserId) {
-  const result = await db.run(
-    `UPDATE upload_sessions
-     SET in_flight_uploads = MAX(in_flight_uploads - 1, 0),
-         updated_at = :now
-     WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId`,
-    {
-      ':now': Math.floor(Date.now() / 1000),
-      ':sessionId': sessionId,
-      ':ownerUserId': ownerUserId,
-    },
-  );
-
-  if (result.rowsAffected !== 1) {
-    throw new Error('Could not release the active upload processing slot.');
-  }
-}
-
-export async function reserveUploadAcknowledgement(sessionId, ownerUserId) {
-  const now = Date.now();
-  const result = await db.run(
-    `UPDATE upload_sessions
-     SET acknowledgement_next_at =
-           MAX(
-             CASE
-               WHEN acknowledgement_next_at IS NULL THEN :now
-               WHEN acknowledgement_next_at < 1000000000000
-                 THEN acknowledgement_next_at * 1000
-               ELSE acknowledgement_next_at
-             END,
-             :now
-           ) + 1100
-     WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId
-     RETURNING acknowledgement_next_at - 1100 AS sendAt`,
-    {
-      ':now': now,
-      ':sessionId': sessionId,
-      ':ownerUserId': ownerUserId,
-    },
-  );
-
-  if (result.rowsAffected !== 1 || !result.rows[0]) {
-    throw new Error('Could not schedule the file acknowledgment.');
-  }
-
-  return result.rows[0].sendAt;
-}
-
 export async function setUploadSessionToReviewIfIdle(
   sessionId,
   ownerUserId,
@@ -217,7 +149,10 @@ export async function setUploadSessionToReviewIfIdle(
      WHERE id = :sessionId
        AND owner_user_id = :ownerUserId
        AND status = 'uploading'
-       AND in_flight_uploads = 0`,
+       AND NOT EXISTS (
+         SELECT 1 FROM episodes
+         WHERE session_id = :sessionId AND vault_message_id = 0
+       )`,
     {
       ':now': Math.floor(Date.now() / 1000),
       ':sessionId': sessionId,
@@ -238,7 +173,7 @@ export async function ensureUploadProgressMessage(session) {
     chat_id: session.ownerChatId,
     text:
       '📥 Upload started\n\n' +
-      'I will send a separate reply after each file is saved. Send /done after all files have a reply.',
+      'Send your files, then /done to save them.',
   });
   let result;
   try {
