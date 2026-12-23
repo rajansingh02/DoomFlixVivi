@@ -120,16 +120,15 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  let result;
-
-  // Save the copied episode's metadata separately from notifications.
+  // Save the copied episode's metadata only after the vault copy succeeds.
   try {
-    result = await recordCopiedEpisode({
+    await recordCopiedEpisode({
       sessionId: session.id,
       ownerUserId: userId,
       fileName: media.fileName,
       vaultChatId: VAULT_CHAT_ID,
       vaultMessageId: copiedMessage.message_id,
+      uploadOrder: message.message_id,
     });
   } catch (error) {
     // The copy succeeded, but the metadata write failed.
@@ -155,36 +154,6 @@ export async function handleOwnerEpisodeUpload(message) {
     });
 
     return true;
-  }
-
-  // Build review warnings from the saved result.
-  const warnings = [];
-
-  if (!result.parsed) {
-    warnings.push(
-      'Episode number was not recognized; it will need review.',
-    );
-  }
-
-  if (result.seasonMismatch) {
-    warnings.push(
-      'The filename appears to indicate a different season.',
-    );
-  }
-
-  // Notification failure must never delete an episode whose metadata
-  // has already been saved successfully.
-  try {
-    await api.sendMessage({
-      chat_id: chat.id,
-      text:
-        `Episode copied to vault. Upload order: ${result.uploadOrder}.` +
-        (warnings.length
-          ? `\n\nReview warning:\n${warnings.join('\n')}`
-          : ''),
-    });
-  } catch {
-    // The episode remains recorded. The /done review can still show it.
   }
 
   return true;

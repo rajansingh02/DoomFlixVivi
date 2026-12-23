@@ -18,6 +18,7 @@ export async function recordCopiedEpisode({
   fileName,
   vaultChatId,
   vaultMessageId,
+  uploadOrder,
 }) {
   const session = await getUploadSession(sessionId, ownerUserId);
 
@@ -39,16 +40,13 @@ export async function recordCopiedEpisode({
     typeof fileName !== 'string' ||
     !fileName.trim() ||
     !Number.isSafeInteger(vaultMessageId) ||
+    !Number.isSafeInteger(uploadOrder) ||
+    uploadOrder < 1 ||
     typeof vaultChatId !== 'string' ||
     !vaultChatId
   ) {
     throw new Error('Invalid episode metadata.');
   }
-
-  const existingCount = await db.$count(
-    episodes,
-    eq(episodes.sessionId, sessionId),
-  );
 
   const parsed = parseEpisodeNumber(fileName);
 
@@ -61,7 +59,7 @@ export async function recordCopiedEpisode({
       episodeNumber: parsed?.episodeNumber ?? null,
       vaultChatId,
       vaultMessageId,
-      uploadOrder: existingCount + 1,
+      uploadOrder,
       published: false,
     })
     .returning()

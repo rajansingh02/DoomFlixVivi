@@ -13,6 +13,8 @@ import {
   findBlockingUploadSession,
 } from './sessions.js';
 
+export const STANDARD_QUALITIES = ['480p', '720p', '1080p', '2160p'];
+
 export async function prepareNewSeriesUpload(ownerUserId, ownerChatId) {
   const draft = await getOwnerDraft(ownerUserId);
 
@@ -424,6 +426,7 @@ export async function prepareAddSeasonUpload(
   const duplicate = existingSections.find(
     (item) =>
       item.seasonNumber === seasonNumber &&
+      (item.partNumber ?? 0) === 0 &&
       item.quality.trim().toLowerCase() === quality.trim().toLowerCase(),
   );
 

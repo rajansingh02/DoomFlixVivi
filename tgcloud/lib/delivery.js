@@ -11,7 +11,7 @@ import {
 } from './delivery_jobs.js';
 import { parseEpisodeNumber } from './catalog.js';
 
-const BATCH_SIZE = 5;
+const BATCH_SIZE = 20;
 
 function getNumericEpisodeNumber(episode) {
   const value =
@@ -235,92 +235,106 @@ export async function processDeliveryJob({ jobId, targetUserId }) {
       };
     }
 
-    const batch = selectedEpisodes.slice(
-      startIndex,
-      startIndex + BATCH_SIZE,
-    );
+    const sourceChatId = selectedEpisodes[startIndex].vaultChatId;
+    let batchEnd = startIndex;
+
+    while (
+      batchEnd < Math.min(startIndex + BATCH_SIZE, selectedEpisodes.length) &&
+      selectedEpisodes[batchEnd].vaultChatId === sourceChatId
+    ) {
+      batchEnd += 1;
+    }
+
+    const copyBatch = selectedEpisodes.slice(startIndex, batchEnd);
 
     let sentThisBatch = 0;
     let lastDeliveredEpisodeId = job.lastEpisodeId ?? null;
 
-    for (const episode of batch) {
-      // Renew before each Telegram side effect.
-      const renewed = await renewDeliveryJobLock(
-        jobId,
-        targetUserId,
-        lockToken,
+    const renewed = await renewDeliveryJobLock(
+      jobId,
+      targetUserId,
+      lockToken,
+    );
+
+    if (!renewed) {
+      throw new Error(
+        'Delivery lock expired or was lost before sending the next batch.',
       );
+    }
 
-      if (!renewed) {
-        throw new Error(
-          'Delivery lock expired or was lost before sending the next episode.',
-        );
-      }
+    let copiedMessages;
 
-      try {
-        await api.copyMessage({
-          chat_id: targetUserId,
-          from_chat_id: episode.vaultChatId,
-          message_id: episode.vaultMessageId,
-        });
-      } catch (error) {
-        const retryAfter =
-          error instanceof BotApiError
-            ? Number(error.parameters?.retry_after)
-            : 0;
+    try {
+      copiedMessages = await api.copyMessages({
+        chat_id: targetUserId,
+        from_chat_id: sourceChatId,
+        message_ids: copyBatch.map((episode) => episode.vaultMessageId),
+      });
+    } catch (error) {
+      const retryAfter =
+        error instanceof BotApiError
+          ? Number(error.parameters?.retry_after)
+          : 0;
 
-        if (Number.isFinite(retryAfter) && retryAfter > 0) {
-          const retryAfterAt =
-            Math.floor(Date.now() / 1000) + Math.ceil(retryAfter);
-
-          await updateClaimedDeliveryJob(
-            jobId,
-            targetUserId,
-            lockToken,
-            {
-              status: 'running',
-              lastEpisodeId: lastDeliveredEpisodeId,
-              retryAfterAt,
-            },
-          );
-
-          return {
-            status: 'waiting',
-            sentThisBatch,
-            retryAfter: Math.ceil(retryAfter),
-            message:
-              'Telegram rate-limited this delivery. Resume after the indicated wait.',
-          };
-        }
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        const retryAfterAt =
+          Math.floor(Date.now() / 1000) + Math.ceil(retryAfter);
 
         await updateClaimedDeliveryJob(
           jobId,
           targetUserId,
           lockToken,
           {
-            status: 'failed',
+            status: 'running',
             lastEpisodeId: lastDeliveredEpisodeId,
-            retryAfterAt: null,
+            retryAfterAt,
           },
         );
 
-        throw error;
+        return {
+          status: 'waiting',
+          sentThisBatch,
+          retryAfter: Math.ceil(retryAfter),
+          message:
+            'Telegram rate-limited this delivery. Resume after the indicated wait.',
+        };
       }
-
-      lastDeliveredEpisodeId = episode.id;
-      sentThisBatch += 1;
 
       await updateClaimedDeliveryJob(
         jobId,
         targetUserId,
         lockToken,
         {
-          status: 'running',
+          status: 'failed',
           lastEpisodeId: lastDeliveredEpisodeId,
           retryAfterAt: null,
         },
       );
+
+      throw error;
     }
+
+    if (!Array.isArray(copiedMessages) || copiedMessages.length !== copyBatch.length) {
+      await updateClaimedDeliveryJob(
+        jobId,
+        targetUserId,
+        lockToken,
+        {
+          status: 'failed',
+          lastEpisodeId: lastDeliveredEpisodeId,
+          retryAfterAt: null,
+        },
+      );
+
+      const error = new Error(
+        'Telegram copied only part of a delivery batch. Check your chat before starting a new delivery.',
+      );
+      error.name = 'IncompleteCopyBatchError';
+      throw error;
+    }
+
+    lastDeliveredEpisodeId = copyBatch[copyBatch.length - 1].id;
+    sentThisBatch = copyBatch.length;
 
     const finished =
       startIndex + sentThisBatch >= selectedEpisodes.length;

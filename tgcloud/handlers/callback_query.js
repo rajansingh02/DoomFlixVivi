@@ -29,6 +29,7 @@ import {
   prepareAddSeasonUpload,
   prepareReplacementUpload,
   prepareAppendEpisodeUpload,
+  STANDARD_QUALITIES,
 } from '../lib/owner_series_setup.js';
 import { findBlockingUploadSession } from '../lib/sessions.js';
 import { normalizeTitle } from '../lib/catalog.js';
@@ -93,6 +94,17 @@ export default async function (callbackQuery, ctx) {
           'Then return here and select the season and quality again.',
       });
 
+      return;
+    }
+
+    if (
+      error instanceof Error &&
+      error.name === 'IncompleteCopyBatchError'
+    ) {
+      await api.sendMessage({
+        chat_id: message.chat.id,
+        text: error.message,
+      });
       return;
     }
 
@@ -291,10 +303,11 @@ export default async function (callbackQuery, ctx) {
             '📋 Upload workflow\n\n' +
             '1. Start with Add Series or /aseries.\n' +
             '2. Choose whether the season has multiple parts. For parts, send identifiers such as 1.1 and 1.2; upload and confirm each part separately.\n' +
-            '3. Send the episode files in this private chat.\n' +
+            '3. Send files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
             '4. Send /done to review the batch.\n' +
             '5. Review the list and warnings.\n' +
             '6. Send /confirm to publish, or /discard to abandon the batch.\n' +
+            'After a quality is published, choose another available quality for the same season or finish.\n' +
             'If the bot restarts during confirmation or discard, retry the same command after five minutes to resume from the saved batch state.\n' +
             'After a part is published, choose Add another part or Finish. You can also send /finish while entering part identifiers.\n\n' +
             'Nothing is published before confirmation.\n\n' +
@@ -598,13 +611,11 @@ export default async function (callbackQuery, ctx) {
 
       if (data.startsWith('editaddquality:')) {
         const quality = data.slice('editaddquality:'.length);
-        const allowedQualities = ['480p', '720p', '1080p', '2160p'];
-
         if (
           draft.step !== 'edit_add_quality' ||
           !draft.title ||
           !Number.isSafeInteger(draft.seasonNumber) ||
-          !allowedQualities.includes(quality)
+          !STANDARD_QUALITIES.includes(quality)
         ) {
           await answer('This quality selection has expired.');
           return;
@@ -632,7 +643,7 @@ export default async function (callbackQuery, ctx) {
               `Series: ${result.series.title}\n` +
               `Season: ${result.section.seasonNumber}\n` +
               `Quality: ${result.section.quality}\n\n` +
-              'Send the episode files in this private chat.\n' +
+              'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
               'Send /done when finished to review the batch.\n' +
               'Nothing will be published until you send /confirm.' +
               (cleanupWarning ? '\n\nWarning: draft cleanup failed; finish this upload before starting another.' : ''),
@@ -912,7 +923,7 @@ export default async function (callbackQuery, ctx) {
           `📦 Season ${draft.seasonNumber} — Part ${nextPartNumber} upload prepared\n\n` +
             `Series: ${result.series.title}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files for this part in this private chat.\n' +
+            'Send the episode files for this part in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
             'Send /done to review this part, then /confirm to publish it.\n' +
             'After confirmation, you can add another part or finish part entry.',
           { inline_keyboard: [] },
@@ -927,6 +938,97 @@ export default async function (callbackQuery, ctx) {
             'Your existing published episodes have not been changed.',
         });
       }
+      return;
+    }
+
+    if (data.startsWith('qualityadd:')) {
+      if (!isOwner(userId) || message.chat.type !== 'private') {
+        await answer('This action is only available to an authorized admin.');
+        return;
+      }
+
+      const qualityAction = data.split(':');
+
+      if (qualityAction.length === 2 && qualityAction[1] === 'finish') {
+        await answer('Finished adding season qualities.');
+        await editSelection(
+          'Quality selection finished. You can return to the owner panel or start another admin task.',
+          { inline_keyboard: [] },
+        );
+        return;
+      }
+
+      const seriesId = Number(qualityAction[1]);
+      const seasonNumber = Number(qualityAction[2]);
+      const quality = qualityAction[3];
+
+      if (
+        qualityAction.length !== 4 ||
+        !Number.isSafeInteger(seriesId) ||
+        seriesId < 1 ||
+        !Number.isSafeInteger(seasonNumber) ||
+        seasonNumber < 1 ||
+        seasonNumber > 100 ||
+        !STANDARD_QUALITIES.includes(quality)
+      ) {
+        await answer('This quality selection has expired.');
+        return;
+      }
+
+      const draft = await getOwnerDraft(userId);
+
+      if (draft) {
+        await answer('Finish or cancel the current owner workflow first.');
+        return;
+      }
+
+      const seriesRecord = await db
+        .select()
+        .from(series)
+        .where(
+          and(
+            eq(series.id, seriesId),
+            eq(series.published, true),
+          ),
+        )
+        .get();
+
+      if (!seriesRecord) {
+        await answer('This series is no longer available.');
+        return;
+      }
+
+      let result;
+
+      try {
+        result = await prepareAddSeasonUpload(
+          userId,
+          message.chat.id,
+          seriesRecord.title,
+          seasonNumber,
+          quality,
+        );
+      } catch (error) {
+        await answer('Could not prepare the upload.');
+        await api.sendMessage({
+          chat_id: message.chat.id,
+          text:
+            `Could not prepare this season: ${error instanceof Error ? error.message : 'Unknown error'}\n\n` +
+            'No existing published episodes have been replaced.',
+        });
+        return;
+      }
+
+      await answer(`Preparing ${quality} upload.`);
+      await editSelection(
+        '📦 Season upload prepared\n\n' +
+          `Series: ${result.series.title}\n` +
+          `Season: ${result.section.seasonNumber}\n` +
+          `Quality: ${result.section.quality}\n\n` +
+          'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+          'Nothing will be published until you send /confirm.',
+        { inline_keyboard: [] },
+      );
       return;
     }
 
@@ -996,7 +1098,7 @@ export default async function (callbackQuery, ctx) {
               ? `Part: ${result.section.partNumber}\n`
               : '') +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the replacement episode files in this private chat.\n' +
+            'Send the replacement episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
             'Send /done to review the batch, then /confirm to publish it.\n' +
             'The existing published episodes remain available until confirmation.' +
             (cleanupWarning ? '\n\nWarning: draft cleanup failed. Finish this upload before starting another.' : ''),
@@ -1151,7 +1253,7 @@ export default async function (callbackQuery, ctx) {
             `Status: ${result.series.status.toUpperCase()}\n` +
             `Season: ${result.section.seasonNumber}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files in this private chat.\n' +
+            'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
             'When finished, send /done to review the batch.\n' +
             'Nothing will be published until you explicitly confirm it.',
           { inline_keyboard: [] },

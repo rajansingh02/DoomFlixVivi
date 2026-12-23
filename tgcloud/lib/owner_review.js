@@ -14,6 +14,7 @@ import {
   getOwnerDraft,
   updateOwnerDraft,
 } from './drafts.js';
+import { STANDARD_QUALITIES } from './owner_series_setup.js';
 
 export async function handleOwnerReviewCommand(message) {
   const userId = message.from?.id;
@@ -200,6 +201,86 @@ export async function handleOwnerReviewCommand(message) {
           text:
             'The part was published, but the part-entry workflow could not be advanced. ' +
             `Send /partcontinue to resume. Database error: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        });
+      }
+      return true;
+    }
+
+    if (!draft && ['add', 'replace'].includes(session.mode)) {
+      try {
+        const section = await db
+          .select()
+          .from(sections)
+          .where(eq(sections.id, session.sectionId))
+          .get();
+        const seriesRecord = await db
+          .select()
+          .from(series)
+          .where(
+            and(
+              eq(series.id, session.seriesId),
+              eq(series.published, true),
+            ),
+          )
+          .get();
+
+        if (
+          section &&
+          (section.partNumber ?? 0) === 0 &&
+          seriesRecord
+        ) {
+          const seasonSections = await db
+            .select()
+            .from(sections)
+            .where(
+              and(
+                eq(sections.seriesId, session.seriesId),
+                eq(sections.seasonNumber, section.seasonNumber),
+              ),
+            )
+            .all();
+
+          const existingQualities = new Set(
+            seasonSections
+              .filter((item) => (item.partNumber ?? 0) === 0)
+              .map((item) => item.quality.trim().toLowerCase()),
+          );
+          const availableQualities = STANDARD_QUALITIES.filter(
+            (quality) => !existingQualities.has(quality.toLowerCase()),
+          );
+
+          if (availableQualities.length > 0) {
+            const qualityButtons = availableQualities.map((quality) => ({
+              text: quality === '2160p' ? '2160p (4K)' : quality,
+              callback_data:
+                `qualityadd:${session.seriesId}:${section.seasonNumber}:${quality}`,
+            }));
+            const qualityRows = [];
+
+            for (let index = 0; index < qualityButtons.length; index += 2) {
+              qualityRows.push(qualityButtons.slice(index, index + 2));
+            }
+
+            qualityRows.push([{
+              text: 'Finish',
+              callback_data: 'qualityadd:finish',
+            }]);
+
+            await api.sendMessage({
+              chat_id: chat.id,
+              text:
+                `${seriesRecord.title} — Season ${section.seasonNumber}\n\n` +
+                'Would you like to add another quality? Choose one or finish:',
+              reply_markup: { inline_keyboard: qualityRows },
+            });
+          }
+        }
+      } catch (error) {
+        await api.sendMessage({
+          chat_id: chat.id,
+          text:
+            'Publication completed, but I could not load the other quality options. ' +
+            `Use Edit Series to continue. Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
         });
       }
     }

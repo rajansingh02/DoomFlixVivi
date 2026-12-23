@@ -9,6 +9,7 @@ import {
   clearOwnerDraft,
 } from './drafts.js';
 import {
+  STANDARD_QUALITIES,
   prepareSeriesPartUpload,
 } from './owner_series_setup.js';
 
@@ -255,11 +256,14 @@ export async function handleOwnerDraftMessage(message) {
       .all();
 
     const qualitiesForSeason = existingSections
-      .filter((item) => item.seasonNumber === seasonNumber)
+      .filter(
+        (item) =>
+          item.seasonNumber === seasonNumber &&
+          (item.partNumber ?? 0) === 0,
+      )
       .map((item) => item.quality.trim().toLowerCase());
 
-    const commonQualities = ['480p', '720p', '1080p', '2160p'];
-    const missingQualities = commonQualities.filter(
+    const missingQualities = STANDARD_QUALITIES.filter(
       (quality) => !qualitiesForSeason.includes(quality.toLowerCase()),
     );
 
@@ -516,7 +520,7 @@ export async function handleOwnerDraftMessage(message) {
           `📦 Season ${seasonNumber} — Part ${partNumber} upload prepared\n\n` +
           `Series: ${result.series.title}\n` +
           `Quality: ${result.section.quality}\n\n` +
-          'Send the episode files for this part in this private chat.\n' +
+          'Send the episode files for this part in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
           'Send /done to review this part, then /confirm to publish it.\n' +
           'After confirmation, you can add another part or finish part entry.',
       });
