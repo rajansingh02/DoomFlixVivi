@@ -74,6 +74,7 @@ export const uploadSessions = table('upload_sessions', {
   sectionId: integer('section_id').notNull(),
   createdAt: integer('created_at').default(sql`(unixepoch())`),
   updatedAt: integer('updated_at').default(sql`(unixepoch())`),
+  acknowledgementNextAt: integer('acknowledgement_next_at'),
 }, (t) => ({
   ownerStatusIdx: index('idx_sessions_owner_status').on(
     t.ownerUserId,

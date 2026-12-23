@@ -375,7 +375,7 @@ export default async function (message, ctx) {
             `Series: ${result.series.title}\n` +
             `Season: ${result.section.seasonNumber}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the replacement episode files here. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
+            'Send the replacement episode files here. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
             'When finished, send /done to review the batch.\n' +
             'The currently published episodes remain available until you confirm the replacement.\n\n' +
             'To abandon this batch, send /done first, then /discard after the review batch is created.',

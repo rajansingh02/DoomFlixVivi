@@ -4,6 +4,7 @@ import { uploadSessions } from '../schema.js';
 import { and, desc, eq, inArray, or } from 'sdk/db';
 
 export const OPERATION_RECOVERY_DELAY_SECONDS = 300;
+const UPLOAD_ACKNOWLEDGEMENT_INTERVAL_MS = 1100;
 
 export async function createUploadSession({
   mode,
@@ -62,6 +63,54 @@ export async function findActiveUploadSession(ownerUserId) {
     .orderBy(desc(uploadSessions.id))
     .limit(1)
     .get();
+}
+
+export async function reserveUploadAcknowledgementTime(
+  sessionId,
+  ownerUserId,
+  notBefore = Date.now(),
+) {
+  if (
+    !Number.isSafeInteger(sessionId) ||
+    !Number.isSafeInteger(ownerUserId) ||
+    !Number.isSafeInteger(notBefore)
+  ) {
+    throw new Error('Invalid upload acknowledgement identifiers.');
+  }
+
+  const earliest = Math.max(Date.now(), notBefore);
+  const result = await db.run(
+    `UPDATE upload_sessions
+     SET acknowledgement_next_at =
+       CASE
+         WHEN acknowledgement_next_at IS NULL
+           OR acknowledgement_next_at + :interval <= :earliest
+           THEN :earliest
+         ELSE acknowledgement_next_at + :interval
+       END
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId
+       AND status NOT IN ('discarding', 'discarded')
+     RETURNING acknowledgement_next_at`,
+    {
+       ':earliest': earliest,
+      ':interval': UPLOAD_ACKNOWLEDGEMENT_INTERVAL_MS,
+      ':sessionId': sessionId,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+
+  const acknowledgementNextAt =
+    result.rows[0]?.acknowledgement_next_at;
+
+  if (
+    result.rowsAffected !== 1 ||
+    !Number.isSafeInteger(acknowledgementNextAt)
+  ) {
+    throw new Error('Could not reserve an upload acknowledgement time.');
+  }
+
+  return acknowledgementNextAt;
 }
 
 export async function findReviewUploadSession(ownerUserId) {

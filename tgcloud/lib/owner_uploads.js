@@ -2,6 +2,7 @@ import { api, BotApiError } from 'sdk';
 import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
 import {
   findActiveUploadSession,
+  reserveUploadAcknowledgementTime,
   setUploadSessionStatus,
 } from './sessions.js';
 import {
@@ -39,6 +40,55 @@ function getEpisodeMedia(message) {
   }
 
   return null;
+}
+
+function waitFor(milliseconds) {
+  if (milliseconds <= 0) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function sendUploadConfirmation({
+  sessionId,
+  ownerUserId,
+  message,
+  chatId,
+  text,
+}) {
+  let acknowledgementAt = await reserveUploadAcknowledgementTime(
+    sessionId,
+    ownerUserId,
+  );
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await waitFor(acknowledgementAt - Date.now());
+
+    try {
+      await api.sendMessage({
+        chat_id: chatId,
+        reply_parameters: { message_id: message.message_id },
+        text,
+      });
+      return;
+    } catch (error) {
+      const retryAfter =
+        error instanceof BotApiError && error.code === 429
+          ? Number(error.parameters?.retry_after)
+          : 0;
+
+      if (!Number.isFinite(retryAfter) || retryAfter <= 0 || attempt === 2) {
+        throw error;
+      }
+
+      acknowledgementAt = await reserveUploadAcknowledgementTime(
+        sessionId,
+        ownerUserId,
+        Date.now() + Math.ceil(retryAfter * 1000) + 250,
+      );
+    }
+  }
 }
 
 export async function handleOwnerEpisodeUpload(message) {
@@ -172,11 +222,11 @@ export async function handleOwnerEpisodeUpload(message) {
   }
 
   try {
-    await api.sendMessage({
-      chat_id: chat.id,
-      reply_parameters: {
-        message_id: message.message_id,
-      },
+    await sendUploadConfirmation({
+      sessionId: session.id,
+      ownerUserId: userId,
+      message,
+      chatId: chat.id,
       text:
         `✅ File received and saved: ${media.fileName}\n` +
         `Upload order: ${result.uploadOrder}.` +
