@@ -1,7 +1,13 @@
 
 import { api, BotApiError, db } from 'sdk';
 import { and, desc, eq, inArray, lt } from 'sdk/db';
-import { episodes, sections, series, uploadSessions } from '../schema.js';
+import {
+  episodes,
+  sections,
+  series,
+  uploadFailures,
+  uploadSessions,
+} from '../schema.js';
 import { isOwner } from './config.js';
 import {
   findBlockingUploadSession,
@@ -153,6 +159,18 @@ export async function handleOwnerReviewCommand(message) {
           'Review the batch and try the appropriate confirmation command.',
       });
       return true;
+    }
+
+    try {
+      await db
+        .delete(uploadFailures)
+        .where(eq(uploadFailures.sessionId, session.id))
+        .run();
+    } catch (error) {
+      console.warn(
+        'Publication completed, but upload failure records could not be cleared.',
+        error,
+      );
     }
 
     try {
@@ -481,6 +499,20 @@ export async function handleOwnerReviewCommand(message) {
       if (currentSession?.status !== 'discarded') {
         throw new Error('The upload batch changed while it was being discarded.');
       }
+    }
+  }
+
+  if (deleteFailures === 0) {
+    try {
+      await db
+        .delete(uploadFailures)
+        .where(eq(uploadFailures.sessionId, session.id))
+        .run();
+    } catch (error) {
+      console.warn(
+        'Batch was discarded, but upload failure records could not be cleared.',
+        error,
+      );
     }
   }
 

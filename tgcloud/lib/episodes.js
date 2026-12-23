@@ -1,6 +1,6 @@
 import { db } from 'sdk';
 import { and, asc, eq, ne } from 'sdk/db';
-import { episodes, sections } from '../schema.js';
+import { episodes, sections, uploadFailures } from '../schema.js';
 import { getUploadSession } from './sessions.js';
 import { parseEpisodeNumber } from './catalog.js';
 
@@ -253,4 +253,61 @@ export async function getUploadSessionProgress(sessionId) {
     .where(eq(episodes.sessionId, sessionId))
     .orderBy(asc(episodes.uploadOrder), asc(episodes.id))
     .all();
+}
+
+export async function recordUploadFailure({
+  sessionId,
+  fileName,
+  sourceMessageId,
+  reason,
+}) {
+  await db.run(
+    `INSERT INTO upload_failures (
+       session_id,
+       file_name,
+       source_message_id,
+       reason
+     )
+     VALUES (
+       :sessionId,
+       :fileName,
+       :sourceMessageId,
+       :reason
+     )
+     ON CONFLICT (session_id, source_message_id)
+     DO UPDATE SET
+       file_name = excluded.file_name,
+       reason = excluded.reason`,
+    {
+      ':sessionId': sessionId,
+      ':fileName': fileName.trim(),
+      ':sourceMessageId': sourceMessageId,
+      ':reason': reason,
+    },
+  );
+}
+
+export async function getUnresolvedUploadFailures(sessionId) {
+  const [failures, savedEpisodes] = await Promise.all([
+    db
+      .select({
+        fileName: uploadFailures.fileName,
+        sourceMessageId: uploadFailures.sourceMessageId,
+        reason: uploadFailures.reason,
+      })
+      .from(uploadFailures)
+      .where(eq(uploadFailures.sessionId, sessionId))
+      .orderBy(asc(uploadFailures.sourceMessageId))
+      .all(),
+    db
+      .select({ fileName: episodes.fileName })
+      .from(episodes)
+      .where(eq(episodes.sessionId, sessionId))
+      .all(),
+  ]);
+  const savedNames = new Set(
+    savedEpisodes.map((episode) => episode.fileName.trim()),
+  );
+
+  return failures.filter((failure) => !savedNames.has(failure.fileName.trim()));
 }

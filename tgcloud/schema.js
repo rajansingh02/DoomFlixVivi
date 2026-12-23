@@ -76,6 +76,7 @@ export const uploadSessions = table('upload_sessions', {
   updatedAt: integer('updated_at').default(sql`(unixepoch())`),
   acknowledgementNextAt: integer('acknowledgement_next_at'),
   progressMessageId: integer('progress_message_id'),
+  inFlightUploads: integer('in_flight_uploads').notNull().default(0),
 }, (t) => ({
   ownerStatusIdx: index('idx_sessions_owner_status').on(
     t.ownerUserId,
@@ -84,6 +85,21 @@ export const uploadSessions = table('upload_sessions', {
   sectionStatusIdx: index('idx_sessions_section_status').on(
     t.sectionId,
     t.status,
+  ),
+}));
+
+export const uploadFailures = table('upload_failures', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  sessionId: integer('session_id').notNull(),
+  fileName: text('file_name').notNull(),
+  sourceMessageId: integer('source_message_id').notNull(),
+  reason: text('reason').notNull(),
+  createdAt: integer('created_at').default(sql`(unixepoch())`),
+}, (t) => ({
+  sessionIdx: index('idx_upload_failures_session').on(t.sessionId),
+  sourceIdx: uniqueIndex('uq_upload_failures_session_message').on(
+    t.sessionId,
+    t.sourceMessageId,
   ),
 }));
 

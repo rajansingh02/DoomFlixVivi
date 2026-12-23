@@ -139,6 +139,63 @@ export async function findActiveUploadSession(ownerUserId) {
     .get();
 }
 
+export async function beginUploadCopy(sessionId, ownerUserId) {
+  const result = await db.run(
+    `UPDATE upload_sessions
+     SET in_flight_uploads = in_flight_uploads + 1,
+         updated_at = :now
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId
+       AND status = 'uploading'`,
+    {
+      ':now': Math.floor(Date.now() / 1000),
+      ':sessionId': sessionId,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+
+  return result.rowsAffected === 1;
+}
+
+export async function finishUploadCopy(sessionId, ownerUserId) {
+  const result = await db.run(
+    `UPDATE upload_sessions
+     SET in_flight_uploads = MAX(in_flight_uploads - 1, 0),
+         updated_at = :now
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId`,
+    {
+      ':now': Math.floor(Date.now() / 1000),
+      ':sessionId': sessionId,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+
+  if (result.rowsAffected !== 1) {
+    throw new Error('Could not release the active upload processing slot.');
+  }
+}
+
+export async function setUploadSessionToReviewIfIdle(
+  sessionId,
+  ownerUserId,
+) {
+  return await db.run(
+    `UPDATE upload_sessions
+     SET status = 'review',
+         updated_at = :now
+     WHERE id = :sessionId
+       AND owner_user_id = :ownerUserId
+       AND status = 'uploading'
+       AND in_flight_uploads = 0`,
+    {
+      ':now': Math.floor(Date.now() / 1000),
+      ':sessionId': sessionId,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+}
+
 export async function ensureUploadProgressMessage(session) {
   if (
     Number.isSafeInteger(session.progressMessageId) &&

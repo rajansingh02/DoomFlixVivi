@@ -3,13 +3,61 @@ import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
 import {
   findBlockingUploadSession,
   findActiveUploadSession,
-  setUploadSessionStatus,
+  beginUploadCopy,
+  finishUploadCopy,
+  getUploadSession,
+  setUploadSessionToReviewIfIdle,
 } from './sessions.js';
 import {
   analyzeUploadSession,
+  getUnresolvedUploadFailures,
+  recordUploadFailure,
   recordCopiedEpisode,
 } from './episodes.js';
 import { updateUploadProgressMessage } from './upload_progress.js';
+
+const MAX_COPY_ATTEMPTS = 4;
+
+function wait(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function getErrorDescription(error) {
+  const description =
+    typeof error?.description === 'string'
+      ? error.description
+      : typeof error?.message === 'string'
+        ? error.message
+        : 'Unknown Telegram API error';
+
+  return description.replace(/\s+/g, ' ').slice(0, 250);
+}
+
+async function copyMessageWithRetry(params, sourceMessageId) {
+  for (let attempt = 1; attempt <= MAX_COPY_ATTEMPTS; attempt += 1) {
+    try {
+      return await api.copyMessage(params);
+    } catch (error) {
+      if (
+        !(error instanceof BotApiError) ||
+        error.code !== 429 ||
+        attempt === MAX_COPY_ATTEMPTS
+      ) {
+        throw error;
+      }
+
+      const retryAfter = Number(error.parameters?.retry_after);
+      if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
+        throw error;
+      }
+
+      const stagger = ((sourceMessageId % 7) + 1) * 125;
+      await wait(Math.ceil(retryAfter * 1000) + stagger);
+    }
+  }
+
+  throw new Error('Vault copy retry limit reached.');
+}
 
 function getEpisodeMedia(message) {
   if (message.document) {
@@ -113,83 +161,113 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
-  let copiedMessage;
-
-  try {
-    copiedMessage = await api.copyMessage({
-      chat_id: VAULT_CHAT_ID,
-      from_chat_id: chat.id,
-      message_id: message.message_id,
-    });
-  } catch (error) {
-    const retryAfter =
-      error instanceof BotApiError
-        ? Number(error.parameters?.retry_after)
-        : 0;
-
-    const description =
-      typeof error?.description === 'string'
-        ? error.description
-        : typeof error?.message === 'string'
-          ? error.message
-          : 'Unknown Telegram API error';
-
-    const text =
-      Number.isFinite(retryAfter) && retryAfter > 0
-        ? `Telegram rate-limited the vault copy. Wait ${Math.ceil(retryAfter)} seconds, then resend this episode.`
-        : `Could not copy this episode.\nTelegram error: ${description}`;
-
+  const claimed = await beginUploadCopy(session.id, userId);
+  if (!claimed) {
     await api.sendMessage({
       chat_id: chat.id,
-      text,
+      text:
+        `This file (${media.fileName}) was not saved because the batch is closing. ` +
+        'Finish reviewing the current batch, then resend it in a new upload if it is missing.',
     });
-
     return true;
   }
 
-  // Save the copied episode's metadata only after the vault copy succeeds.
+  let progressWarning;
+
   try {
-    await recordCopiedEpisode({
-      sessionId: session.id,
-      ownerUserId: userId,
-      fileName: media.fileName,
-      vaultChatId: VAULT_CHAT_ID,
-      vaultMessageId: copiedMessage.message_id,
-      uploadOrder: message.message_id,
-    });
-  } catch (error) {
-    // The copy succeeded, but the metadata write failed.
-    // Attempt to remove the untracked vault post.
-    let cleanupSucceeded = false;
-
     try {
-      await api.deleteMessage({
-        chat_id: VAULT_CHAT_ID,
-        message_id: copiedMessage.message_id,
-      });
+      const copiedMessage = await copyMessageWithRetry(
+        {
+          chat_id: VAULT_CHAT_ID,
+          from_chat_id: chat.id,
+          message_id: message.message_id,
+        },
+        message.message_id,
+      );
 
-      cleanupSucceeded = true;
-    } catch {
-      // Cleanup failure means the vault may contain an untracked post.
+      try {
+        await recordCopiedEpisode({
+          sessionId: session.id,
+          ownerUserId: userId,
+          fileName: media.fileName,
+          vaultChatId: VAULT_CHAT_ID,
+          vaultMessageId: copiedMessage.message_id,
+          uploadOrder: message.message_id,
+        });
+      } catch (error) {
+        let cleanupSucceeded = false;
+
+        try {
+          await api.deleteMessage({
+            chat_id: VAULT_CHAT_ID,
+            message_id: copiedMessage.message_id,
+          });
+          cleanupSucceeded = true;
+        } catch (cleanupError) {
+          console.warn(
+            'Could not remove a vault copy after its metadata write failed.',
+            cleanupError,
+          );
+        }
+
+        const reason = getErrorDescription(error);
+        try {
+          await recordUploadFailure({
+            sessionId: session.id,
+            fileName: media.fileName,
+            sourceMessageId: message.message_id,
+            reason: `Episode metadata could not be saved: ${reason}`,
+          });
+        } catch (failureError) {
+          console.error(
+            'Could not record the failed episode upload.',
+            failureError,
+          );
+        }
+
+        progressWarning = cleanupSucceeded
+          ? `Could not save ${media.fileName}: its vault copy was removed after a database error.`
+          : `Could not save ${media.fileName}: metadata failed and the vault copy may be untracked.`;
+        console.warn('Episode metadata could not be saved.', error);
+      }
+    } catch (error) {
+      const reason = getErrorDescription(error);
+      try {
+        await recordUploadFailure({
+          sessionId: session.id,
+          fileName: media.fileName,
+          sourceMessageId: message.message_id,
+          reason,
+        });
+      } catch (failureError) {
+        console.error(
+          'Could not record the failed episode upload.',
+          failureError,
+        );
+      }
+
+      progressWarning = `Could not copy ${media.fileName}: ${reason}`;
+    }
+  } finally {
+    try {
+      await finishUploadCopy(session.id, userId);
+    } catch (error) {
+      progressWarning ??=
+        'The upload processing state could not be updated. Use /stop if the batch remains stuck.';
+      console.error(
+        'Could not release the active upload processing slot.',
+        error,
+      );
     }
 
-    await api.sendMessage({
-      chat_id: chat.id,
-      text: cleanupSucceeded
-        ? 'The episode was copied, but its metadata could not be saved. The vault copy was removed. Please retry the upload.'
-        : 'The episode was copied, but its metadata could not be saved, and cleanup failed. The vault may contain an untracked post. Check the batch before retrying.',
-    });
-
-    return true;
-  }
-
-  try {
-    await updateUploadProgressMessage(session);
-  } catch (error) {
-    console.warn(
-      'Episode saved, but the upload progress message could not be updated.',
-      error,
-    );
+    try {
+      await updateUploadProgressMessage(session, 'uploading', progressWarning);
+    } catch (error) {
+      console.warn(
+        'Episode processing finished, but the upload progress message could not be updated.',
+        error,
+      );
+    }
   }
 
   return true;
@@ -223,6 +301,55 @@ export async function handleOwnerUploadCommand(message) {
   }
 
   try {
+    let currentSession = await getUploadSession(session.id, userId);
+    if (currentSession?.inFlightUploads > 0) {
+      try {
+        await updateUploadProgressMessage(session);
+      } catch (error) {
+        console.warn(
+          'Could not refresh upload progress while files are processing.',
+          error,
+        );
+      }
+
+      await api.sendMessage({
+        chat_id: chat.id,
+        text:
+          `${currentSession.inFlightUploads} file(s) are still being copied or saved. ` +
+          'This batch is still open; wait for the progress card to update, then retry /done.',
+      });
+      return true;
+    }
+
+    const failures = await getUnresolvedUploadFailures(session.id);
+    if (failures.length > 0) {
+      try {
+        await updateUploadProgressMessage(session);
+      } catch (error) {
+        console.warn(
+          'Could not refresh upload progress with failed files.',
+          error,
+        );
+      }
+
+      const failedFiles = failures
+        .slice(0, 10)
+        .map((failure) => `• ${failure.fileName}: ${failure.reason}`)
+        .join('\n');
+      const remaining = failures.length - Math.min(failures.length, 10);
+
+      await api.sendMessage({
+        chat_id: chat.id,
+        text:
+          `${failures.length} file(s) have not been saved. The batch is still open; ` +
+          'resend the listed files before using /done. Use /stop only if you ' +
+          'intentionally want to review the saved subset.\n\n' +
+          failedFiles +
+          (remaining > 0 ? `\n…and ${remaining} more failed file(s).` : ''),
+      });
+      return true;
+    }
+
     const review = await analyzeUploadSession(session.id, userId);
 
     if (review.totalEpisodes === 0) {
@@ -234,7 +361,30 @@ export async function handleOwnerUploadCommand(message) {
       return true;
     }
 
-    await setUploadSessionStatus(session.id, userId, 'review');
+    const finalized = await setUploadSessionToReviewIfIdle(session.id, userId);
+    if (finalized.rowsAffected !== 1) {
+      currentSession = await getUploadSession(session.id, userId);
+      if (
+        currentSession?.status === 'uploading' &&
+        currentSession.inFlightUploads > 0
+      ) {
+        await api.sendMessage({
+          chat_id: chat.id,
+          text:
+            `${currentSession.inFlightUploads} file(s) started processing while /done was running. ` +
+            'The batch is still open; wait for the progress card to update, then retry /done.',
+        });
+      } else {
+        await api.sendMessage({
+          chat_id: chat.id,
+          text:
+            'The upload batch changed state while /done was running. ' +
+            'Check the progress card and try again.',
+        });
+      }
+      return true;
+    }
+
     try {
       await updateUploadProgressMessage(session, 'review');
     } catch (error) {
@@ -275,7 +425,8 @@ export async function handleOwnerUploadCommand(message) {
         (remaining > 0 ? `\n…and ${remaining} more file(s).` : '') +
         '\n\nThe series is still unpublished. Next, review the warnings and explicitly confirm or discard this batch.',
     });
-  } catch {
+  } catch (error) {
+    console.error('Could not finish the upload batch.', error);
     await api.sendMessage({
       chat_id: chat.id,
       text: 'Could not finish the upload batch. Please try again.',
