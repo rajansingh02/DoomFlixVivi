@@ -77,6 +77,7 @@ export const uploadSessions = table('upload_sessions', {
   acknowledgementNextAt: integer('acknowledgement_next_at'),
   progressMessageId: integer('progress_message_id'),
   inFlightUploads: integer('in_flight_uploads').notNull().default(0),
+  savedUploads: integer('saved_uploads').notNull().default(0),
 }, (t) => ({
   ownerStatusIdx: index('idx_sessions_owner_status').on(
     t.ownerUserId,

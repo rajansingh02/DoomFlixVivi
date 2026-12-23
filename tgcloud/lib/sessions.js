@@ -52,8 +52,8 @@ export async function createUploadSession({
       chat_id: ownerChatId,
       text:
         '📥 Upload progress\n' +
-        'Files saved: 0\n\n' +
-        'This message updates as each episode file is saved.',
+        'Files sent to the database channel and recorded: 0\n\n' +
+        'This card updates every five saved files, when the batch finishes, or if a file fails.',
     });
   } catch (error) {
     console.warn(
@@ -157,15 +157,20 @@ export async function beginUploadCopy(sessionId, ownerUserId) {
   return result.rowsAffected === 1;
 }
 
-export async function finishUploadCopy(sessionId, ownerUserId) {
+export async function finishUploadCopy(sessionId, ownerUserId, saved) {
   const result = await db.run(
     `UPDATE upload_sessions
      SET in_flight_uploads = MAX(in_flight_uploads - 1, 0),
+         saved_uploads = saved_uploads + :saved,
          updated_at = :now
      WHERE id = :sessionId
-       AND owner_user_id = :ownerUserId`,
+       AND owner_user_id = :ownerUserId
+     RETURNING
+       in_flight_uploads AS inFlightUploads,
+       saved_uploads AS savedUploads`,
     {
       ':now': Math.floor(Date.now() / 1000),
+      ':saved': saved ? 1 : 0,
       ':sessionId': sessionId,
       ':ownerUserId': ownerUserId,
     },
@@ -174,6 +179,8 @@ export async function finishUploadCopy(sessionId, ownerUserId) {
   if (result.rowsAffected !== 1) {
     throw new Error('Could not release the active upload processing slot.');
   }
+
+  return result.rows[0];
 }
 
 export async function setUploadSessionToReviewIfIdle(
@@ -208,8 +215,8 @@ export async function ensureUploadProgressMessage(session) {
     chat_id: session.ownerChatId,
     text:
       '📥 Upload progress\n' +
-      'Files saved: 0\n\n' +
-      'This message updates as each episode file is saved.',
+      'Files sent to the database channel and recorded: 0\n\n' +
+      'This card updates every five saved files, when the batch finishes, or if a file fails.',
   });
   let result;
   try {

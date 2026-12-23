@@ -518,7 +518,7 @@ export async function handleOwnerDraftMessage(message) {
         `📦 Season ${seasonNumber} — Part ${partNumber} upload prepared\n\n` +
         `Series: ${result.series.title}\n` +
         `Quality: ${result.section.quality}\n\n` +
-        'Send the episode files for this part in this private chat. This progress card updates as each file is saved; wait until the saved count matches your files, then send /done.\n' +
+        'Send the episode files for this part in this private chat. The card updates every five saved files and when processing finishes; wait until the count matches your files, then send /done.\n' +
         'Send /done to review this part, then /confirm to publish it.\n' +
         'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
         'After confirmation, you can add another part or finish part entry.';

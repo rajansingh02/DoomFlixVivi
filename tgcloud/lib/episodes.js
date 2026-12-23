@@ -20,22 +20,6 @@ export async function recordCopiedEpisode({
   vaultMessageId,
   uploadOrder,
 }) {
-  const session = await getUploadSession(sessionId, ownerUserId);
-
-  if (!session || session.status !== 'uploading') {
-    throw new Error('No active upload session was found.');
-  }
-
-  const section = await db
-    .select({ seasonNumber: sections.seasonNumber })
-    .from(sections)
-    .where(eq(sections.id, session.sectionId))
-    .get();
-
-  if (!section) {
-    throw new Error('The target season and quality section was not found.');
-  }
-
   if (
     typeof fileName !== 'string' ||
     !fileName.trim() ||
@@ -62,22 +46,20 @@ export async function recordCopiedEpisode({
        published
      )
      SELECT
-       :sectionId,
-       :sessionId,
+       upload_session.section_id,
+       upload_session.id,
        :fileName,
        :episodeNumber,
        :vaultChatId,
        :vaultMessageId,
        :uploadOrder,
        0
-     WHERE EXISTS (
-       SELECT 1
-       FROM upload_sessions
-       WHERE id = :sessionId
-         AND owner_user_id = :ownerUserId
-         AND section_id = :sectionId
-         AND status = 'uploading'
-     )
+     FROM upload_sessions AS upload_session
+     JOIN sections AS target_section
+       ON target_section.id = upload_session.section_id
+     WHERE upload_session.id = :sessionId
+       AND upload_session.owner_user_id = :ownerUserId
+       AND upload_session.status = 'uploading'
      RETURNING
        id,
        section_id AS sectionId,
@@ -89,7 +71,6 @@ export async function recordCopiedEpisode({
        upload_order AS uploadOrder,
        published`,
     {
-      ':sectionId': session.sectionId,
       ':sessionId': sessionId,
       ':fileName': fileName.trim(),
       ':episodeNumber': parsed?.episodeNumber ?? null,
@@ -109,8 +90,6 @@ export async function recordCopiedEpisode({
     episode,
     parsed,
     uploadOrder: episode.uploadOrder,
-    seasonMismatch:
-      parsed !== null && parsed.seasonNumber !== section.seasonNumber,
   };
 }
 
@@ -287,7 +266,10 @@ export async function recordUploadFailure({
   );
 }
 
-export async function getUnresolvedUploadFailures(sessionId) {
+export async function getUnresolvedUploadFailures(
+  sessionId,
+  existingSavedEpisodes,
+) {
   const [failures, savedEpisodes] = await Promise.all([
     db
       .select({
@@ -299,11 +281,13 @@ export async function getUnresolvedUploadFailures(sessionId) {
       .where(eq(uploadFailures.sessionId, sessionId))
       .orderBy(asc(uploadFailures.sourceMessageId))
       .all(),
-    db
-      .select({ fileName: episodes.fileName })
-      .from(episodes)
-      .where(eq(episodes.sessionId, sessionId))
-      .all(),
+    existingSavedEpisodes
+      ? Promise.resolve(existingSavedEpisodes)
+      : db
+          .select({ fileName: episodes.fileName })
+          .from(episodes)
+          .where(eq(episodes.sessionId, sessionId))
+          .all(),
   ]);
   const savedNames = new Set(
     savedEpisodes.map((episode) => episode.fileName.trim()),

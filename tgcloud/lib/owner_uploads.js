@@ -173,6 +173,7 @@ export async function handleOwnerEpisodeUpload(message) {
   }
 
   let progressWarning;
+  let saved = false;
 
   try {
     try {
@@ -194,6 +195,7 @@ export async function handleOwnerEpisodeUpload(message) {
           vaultMessageId: copiedMessage.message_id,
           uploadOrder: message.message_id,
         });
+        saved = true;
       } catch (error) {
         let cleanupSucceeded = false;
 
@@ -249,8 +251,9 @@ export async function handleOwnerEpisodeUpload(message) {
       progressWarning = `Could not copy ${media.fileName}: ${reason}`;
     }
   } finally {
+    let completion;
     try {
-      await finishUploadCopy(session.id, userId);
+      completion = await finishUploadCopy(session.id, userId, saved);
     } catch (error) {
       progressWarning ??=
         'The upload processing state could not be updated. Use /stop if the batch remains stuck.';
@@ -260,13 +263,20 @@ export async function handleOwnerEpisodeUpload(message) {
       );
     }
 
-    try {
-      await updateUploadProgressMessage(session, 'uploading', progressWarning);
-    } catch (error) {
-      console.warn(
-        'Episode processing finished, but the upload progress message could not be updated.',
-        error,
-      );
+    let shouldUpdateProgress = Boolean(progressWarning);
+    shouldUpdateProgress ||=
+      completion?.inFlightUploads === 0 ||
+      (saved && completion?.savedUploads % 5 === 0);
+
+    if (shouldUpdateProgress) {
+      try {
+        await updateUploadProgressMessage(session, 'uploading', progressWarning);
+      } catch (error) {
+        console.warn(
+          'Episode processing finished, but the upload progress message could not be updated.',
+          error,
+        );
+      }
     }
   }
 
