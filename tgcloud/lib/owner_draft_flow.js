@@ -522,6 +522,7 @@ export async function handleOwnerDraftMessage(message) {
           `Quality: ${result.section.quality}\n\n` +
           'Send the episode files for this part in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
           'Send /done to review this part, then /confirm to publish it.\n' +
+          'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
           'After confirmation, you can add another part or finish part entry.',
       });
     } catch (error) {

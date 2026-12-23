@@ -317,6 +317,7 @@ export default async function (callbackQuery, ctx) {
             '4. Send /done to review the batch.\n' +
             '5. Review the list and warnings.\n' +
             '6. Send /confirm to publish, or /discard to abandon the batch.\n' +
+            'To stop file intake safely at any time, send /stop. Saved files remain unpublished; use /discard to remove the stopped batch.\n' +
             'After a quality is published, choose another available quality for the same season or finish.\n' +
             'If the bot restarts during confirmation or discard, retry the same command after five minutes to resume from the saved batch state.\n' +
             'After a part is published, choose Add another part or Finish. You can also send /finish while entering part identifiers.\n\n' +
@@ -596,6 +597,7 @@ export default async function (callbackQuery, ctx) {
               `Quality: ${result.section.quality}\n\n` +
               'Send the new episode files in this private chat.\n' +
               'Send /done to review the batch.\n' +
+              'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
               'After reviewing, send /confirm to publish the new episodes.\n' +
               'Existing published episodes will remain available.',
             { inline_keyboard: [] },
@@ -655,6 +657,7 @@ export default async function (callbackQuery, ctx) {
               `Quality: ${result.section.quality}\n\n` +
               'Send the episode files in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
               'Send /done when finished to review the batch.\n' +
+              'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
               'Nothing will be published until you send /confirm.' +
               (cleanupWarning ? '\n\nWarning: draft cleanup failed; finish this upload before starting another.' : ''),
             { inline_keyboard: [] },
@@ -935,6 +938,7 @@ export default async function (callbackQuery, ctx) {
             `Quality: ${result.section.quality}\n\n` +
             'Send the episode files for this part in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
             'Send /done to review this part, then /confirm to publish it.\n' +
+            'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'After confirmation, you can add another part or finish part entry.',
           { inline_keyboard: [] },
         );
@@ -1036,6 +1040,7 @@ export default async function (callbackQuery, ctx) {
           `Season: ${result.section.seasonNumber}\n` +
           `Quality: ${result.section.quality}\n\n` +
           'Send the episode files in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
+          'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
           'Nothing will be published until you send /confirm.',
         { inline_keyboard: [] },
       );
@@ -1110,6 +1115,7 @@ export default async function (callbackQuery, ctx) {
             `Quality: ${result.section.quality}\n\n` +
             'Send the replacement episode files in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
             'Send /done to review the batch, then /confirm to publish it.\n' +
+            'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'The existing published episodes remain available until confirmation.' +
             (cleanupWarning ? '\n\nWarning: draft cleanup failed. Finish this upload before starting another.' : ''),
           { inline_keyboard: [] },
@@ -1265,6 +1271,7 @@ export default async function (callbackQuery, ctx) {
             `Quality: ${result.section.quality}\n\n` +
             'Send the episode files in this private chat. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
             'When finished, send /done to review the batch.\n' +
+            'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'Nothing will be published until you explicitly confirm it.',
           { inline_keyboard: [] },
         );

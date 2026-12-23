@@ -22,6 +22,7 @@ import {
   handleOwnerEpisodeUpload,
   handleOwnerUploadCommand,
 } from '../lib/owner_uploads.js';
+import { handleOwnerStopCommand } from '../lib/owner_stop.js';
 import { handleOwnerReviewCommand } from '../lib/owner_review.js';
 import { prepareReplacementUpload } from '../lib/owner_series_setup.js';
 import { findBlockingUploadSession } from '../lib/sessions.js';
@@ -377,6 +378,7 @@ export default async function (message, ctx) {
             `Quality: ${result.section.quality}\n\n` +
             'Send the replacement episode files here. Each saved file gets a reply (about one per second); wait for all replies, then send /done.\n' +
             'When finished, send /done to review the batch.\n' +
+            'Send /stop to stop accepting files safely; saved files remain unpublished until you review or discard them.\n' +
             'The currently published episodes remain available until you confirm the replacement.\n\n' +
             'To abandon this batch, send /done first, then /discard after the review batch is created.',
         });
@@ -394,6 +396,9 @@ export default async function (message, ctx) {
     }
 
     try {
+      const stopHandled = await handleOwnerStopCommand(message);
+      if (stopHandled) return;
+
       const reviewHandled = await handleOwnerReviewCommand(message);
       if (reviewHandled) return;
 

@@ -50,20 +50,60 @@ export async function recordCopiedEpisode({
 
   const parsed = parseEpisodeNumber(fileName);
 
-  const [episode] = await db
-    .insert(episodes)
-    .values({
-      sectionId: session.sectionId,
-      sessionId,
-      fileName: fileName.trim(),
-      episodeNumber: parsed?.episodeNumber ?? null,
-      vaultChatId,
-      vaultMessageId,
-      uploadOrder,
-      published: false,
-    })
-    .returning()
-    .run();
+  const insertResult = await db.run(
+    `INSERT INTO episodes (
+       section_id,
+       session_id,
+       file_name,
+       episode_number,
+       vault_chat_id,
+       vault_message_id,
+       upload_order,
+       published
+     )
+     SELECT
+       :sectionId,
+       :sessionId,
+       :fileName,
+       :episodeNumber,
+       :vaultChatId,
+       :vaultMessageId,
+       :uploadOrder,
+       0
+     WHERE EXISTS (
+       SELECT 1
+       FROM upload_sessions
+       WHERE id = :sessionId
+         AND owner_user_id = :ownerUserId
+         AND section_id = :sectionId
+         AND status = 'uploading'
+     )
+     RETURNING
+       id,
+       section_id AS sectionId,
+       session_id AS sessionId,
+       file_name AS fileName,
+       episode_number AS episodeNumber,
+       vault_chat_id AS vaultChatId,
+       vault_message_id AS vaultMessageId,
+       upload_order AS uploadOrder,
+       published`,
+    {
+      ':sectionId': session.sectionId,
+      ':sessionId': sessionId,
+      ':fileName': fileName.trim(),
+      ':episodeNumber': parsed?.episodeNumber ?? null,
+      ':vaultChatId': vaultChatId,
+      ':vaultMessageId': vaultMessageId,
+      ':uploadOrder': uploadOrder,
+      ':ownerUserId': ownerUserId,
+    },
+  );
+  const episode = insertResult.rows[0];
+
+  if (insertResult.rowsAffected !== 1 || !episode) {
+    throw new Error('The upload was stopped before this file could be saved.');
+  }
 
   return {
     episode,

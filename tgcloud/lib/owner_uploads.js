@@ -1,6 +1,7 @@
 import { api, BotApiError } from 'sdk';
 import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
 import {
+  findBlockingUploadSession,
   findActiveUploadSession,
   reserveUploadAcknowledgementTime,
   setUploadSessionStatus,
@@ -105,12 +106,34 @@ export async function handleOwnerEpisodeUpload(message) {
   }
 
   const session = await findActiveUploadSession(userId);
+  const media = getEpisodeMedia(message);
 
   if (!session || session.ownerChatId !== chat.id) {
+    if (media) {
+      const blockingSession = await findBlockingUploadSession(userId);
+
+      if (blockingSession) {
+        const statusMessage =
+          blockingSession.ownerChatId !== chat.id
+            ? 'An upload is active in another private chat. Send this file there.'
+            : blockingSession.status === 'review'
+              ? 'This batch is no longer accepting files. Review it or send /discard before starting another upload.'
+              : blockingSession.status === 'publishing'
+                ? 'This batch is being published and cannot accept more files.'
+                : blockingSession.status === 'discarding'
+                  ? 'This batch is being discarded and cannot accept more files. Retry /discard after the recovery delay if cleanup was interrupted.'
+                  : 'This upload is active in another workflow state. Send /stop to close it safely.';
+
+        await api.sendMessage({
+          chat_id: chat.id,
+          text: statusMessage,
+        });
+        return true;
+      }
+    }
+
     return false;
   }
-
-  const media = getEpisodeMedia(message);
 
   if (!media) {
     return false;
