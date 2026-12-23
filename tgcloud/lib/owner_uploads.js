@@ -1,6 +1,9 @@
 import { api, BotApiError } from 'sdk';
 import { isOwner, isVaultConfigured, VAULT_CHAT_ID } from './config.js';
-import { findActiveUploadSession, setUploadSessionStatus } from './sessions.js';
+import {
+  findActiveUploadSession,
+  setUploadSessionStatus,
+} from './sessions.js';
 import {
   analyzeUploadSession,
   recordCopiedEpisode,
@@ -120,9 +123,11 @@ export async function handleOwnerEpisodeUpload(message) {
     return true;
   }
 
+  let result;
+
   // Save the copied episode's metadata only after the vault copy succeeds.
   try {
-    await recordCopiedEpisode({
+    result = await recordCopiedEpisode({
       sessionId: session.id,
       ownerUserId: userId,
       fileName: media.fileName,
@@ -154,6 +159,36 @@ export async function handleOwnerEpisodeUpload(message) {
     });
 
     return true;
+  }
+
+  const warnings = [];
+
+  if (!result.parsed) {
+    warnings.push('Episode number was not recognized; it will need review.');
+  }
+
+  if (result.seasonMismatch) {
+    warnings.push('The filename appears to indicate a different season.');
+  }
+
+  try {
+    await api.sendMessage({
+      chat_id: chat.id,
+      reply_parameters: {
+        message_id: message.message_id,
+      },
+      text:
+        `✅ File received and saved: ${media.fileName}\n` +
+        `Upload order: ${result.uploadOrder}.` +
+        (warnings.length
+          ? `\n\nReview warning:\n${warnings.join('\n')}`
+          : ''),
+    });
+  } catch (error) {
+    console.warn(
+      'Episode saved, but its per-file confirmation could not be sent.',
+      error,
+    );
   }
 
   return true;

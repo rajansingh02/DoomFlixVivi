@@ -250,27 +250,7 @@ export async function processDeliveryJob({ jobId, targetUserId }) {
     let sentThisBatch = 0;
     let lastDeliveredEpisodeId = job.lastEpisodeId ?? null;
 
-    const renewed = await renewDeliveryJobLock(
-      jobId,
-      targetUserId,
-      lockToken,
-    );
-
-    if (!renewed) {
-      throw new Error(
-        'Delivery lock expired or was lost before sending the next batch.',
-      );
-    }
-
-    let copiedMessages;
-
-    try {
-      copiedMessages = await api.copyMessages({
-        chat_id: targetUserId,
-        from_chat_id: sourceChatId,
-        message_ids: copyBatch.map((episode) => episode.vaultMessageId),
-      });
-    } catch (error) {
+    async function handleCopyFailure(error) {
       const retryAfter =
         error instanceof BotApiError
           ? Number(error.parameters?.retry_after)
@@ -314,27 +294,97 @@ export async function processDeliveryJob({ jobId, targetUserId }) {
       throw error;
     }
 
-    if (!Array.isArray(copiedMessages) || copiedMessages.length !== copyBatch.length) {
-      await updateClaimedDeliveryJob(
+    const messageIdsIncrease = copyBatch.every(
+      (episode, index) =>
+        index === 0 ||
+        episode.vaultMessageId > copyBatch[index - 1].vaultMessageId,
+    );
+
+    if (copyBatch.length > 1 && messageIdsIncrease) {
+      const renewed = await renewDeliveryJobLock(
         jobId,
         targetUserId,
         lockToken,
-        {
-          status: 'failed',
-          lastEpisodeId: lastDeliveredEpisodeId,
-          retryAfterAt: null,
-        },
       );
 
-      const error = new Error(
-        'Telegram copied only part of a delivery batch. Check your chat before starting a new delivery.',
-      );
-      error.name = 'IncompleteCopyBatchError';
-      throw error;
+      if (!renewed) {
+        throw new Error(
+          'Delivery lock expired or was lost before sending the next batch.',
+        );
+      }
+
+      let copiedMessages;
+
+      try {
+        copiedMessages = await api.copyMessages({
+          chat_id: targetUserId,
+          from_chat_id: sourceChatId,
+          message_ids: copyBatch.map((episode) => episode.vaultMessageId),
+        });
+      } catch (error) {
+        return await handleCopyFailure(error);
+      }
+
+      if (!Array.isArray(copiedMessages) || copiedMessages.length !== copyBatch.length) {
+        await updateClaimedDeliveryJob(
+          jobId,
+          targetUserId,
+          lockToken,
+          {
+            status: 'failed',
+            lastEpisodeId: lastDeliveredEpisodeId,
+            retryAfterAt: null,
+          },
+        );
+
+        const error = new Error(
+          'Telegram copied only part of a delivery batch. Check your chat before starting a new delivery.',
+        );
+        error.name = 'IncompleteCopyBatchError';
+        throw error;
+      }
+
+      lastDeliveredEpisodeId = copyBatch[copyBatch.length - 1].id;
+      sentThisBatch = copyBatch.length;
+    } else {
+      for (const episode of copyBatch) {
+        const renewed = await renewDeliveryJobLock(
+          jobId,
+          targetUserId,
+          lockToken,
+        );
+
+        if (!renewed) {
+          throw new Error(
+            'Delivery lock expired or was lost before sending the next episode.',
+          );
+        }
+
+        try {
+          await api.copyMessage({
+            chat_id: targetUserId,
+            from_chat_id: episode.vaultChatId,
+            message_id: episode.vaultMessageId,
+          });
+        } catch (error) {
+          return await handleCopyFailure(error);
+        }
+
+        lastDeliveredEpisodeId = episode.id;
+        sentThisBatch += 1;
+
+        await updateClaimedDeliveryJob(
+          jobId,
+          targetUserId,
+          lockToken,
+          {
+            status: 'running',
+            lastEpisodeId: lastDeliveredEpisodeId,
+            retryAfterAt: null,
+          },
+        );
+      }
     }
-
-    lastDeliveredEpisodeId = copyBatch[copyBatch.length - 1].id;
-    sentThisBatch = copyBatch.length;
 
     const finished =
       startIndex + sentThisBatch >= selectedEpisodes.length;

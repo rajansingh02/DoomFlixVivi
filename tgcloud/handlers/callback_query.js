@@ -108,6 +108,16 @@ export default async function (callbackQuery, ctx) {
       return;
     }
 
+    if (error instanceof BotApiError) {
+      await api.sendMessage({
+        chat_id: message.chat.id,
+        text:
+          `Telegram rejected the delivery (${error.code}): ` +
+          `${error.description ?? 'Unknown Telegram API error'}`,
+      });
+      return;
+    }
+
     await api.sendMessage({
       chat_id: message.chat.id,
       text: 'Delivery failed. Please try again later.',
@@ -303,7 +313,7 @@ export default async function (callbackQuery, ctx) {
             '📋 Upload workflow\n\n' +
             '1. Start with Add Series or /aseries.\n' +
             '2. Choose whether the season has multiple parts. For parts, send identifiers such as 1.1 and 1.2; upload and confirm each part separately.\n' +
-            '3. Send files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+            '3. Send files in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
             '4. Send /done to review the batch.\n' +
             '5. Review the list and warnings.\n' +
             '6. Send /confirm to publish, or /discard to abandon the batch.\n' +
@@ -643,7 +653,7 @@ export default async function (callbackQuery, ctx) {
               `Series: ${result.series.title}\n` +
               `Season: ${result.section.seasonNumber}\n` +
               `Quality: ${result.section.quality}\n\n` +
-              'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+              'Send the episode files in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
               'Send /done when finished to review the batch.\n' +
               'Nothing will be published until you send /confirm.' +
               (cleanupWarning ? '\n\nWarning: draft cleanup failed; finish this upload before starting another.' : ''),
@@ -923,7 +933,7 @@ export default async function (callbackQuery, ctx) {
           `📦 Season ${draft.seasonNumber} — Part ${nextPartNumber} upload prepared\n\n` +
             `Series: ${result.series.title}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files for this part in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+            'Send the episode files for this part in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
             'Send /done to review this part, then /confirm to publish it.\n' +
             'After confirmation, you can add another part or finish part entry.',
           { inline_keyboard: [] },
@@ -1025,7 +1035,7 @@ export default async function (callbackQuery, ctx) {
           `Series: ${result.series.title}\n` +
           `Season: ${result.section.seasonNumber}\n` +
           `Quality: ${result.section.quality}\n\n` +
-          'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+          'Send the episode files in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
           'Nothing will be published until you send /confirm.',
         { inline_keyboard: [] },
       );
@@ -1098,7 +1108,7 @@ export default async function (callbackQuery, ctx) {
               ? `Part: ${result.section.partNumber}\n`
               : '') +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the replacement episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+            'Send the replacement episode files in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
             'Send /done to review the batch, then /confirm to publish it.\n' +
             'The existing published episodes remain available until confirmation.' +
             (cleanupWarning ? '\n\nWarning: draft cleanup failed. Finish this upload before starting another.' : ''),
@@ -1253,7 +1263,7 @@ export default async function (callbackQuery, ctx) {
             `Status: ${result.series.status.toUpperCase()}\n` +
             `Season: ${result.section.seasonNumber}\n` +
             `Quality: ${result.section.quality}\n\n` +
-            'Send the episode files in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+            'Send the episode files in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
             'When finished, send /done to review the batch.\n' +
             'Nothing will be published until you explicitly confirm it.',
           { inline_keyboard: [] },

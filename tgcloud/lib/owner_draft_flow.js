@@ -520,7 +520,7 @@ export async function handleOwnerDraftMessage(message) {
           `📦 Season ${seasonNumber} — Part ${partNumber} upload prepared\n\n` +
           `Series: ${result.series.title}\n` +
           `Quality: ${result.section.quality}\n\n` +
-          'Send the episode files for this part in this private chat; no per-file reply is sent. Use /done to review saved uploads.\n' +
+          'Send the episode files for this part in this private chat. Each saved file gets a confirmation reply; use /done to review the batch.\n' +
           'Send /done to review this part, then /confirm to publish it.\n' +
           'After confirmation, you can add another part or finish part entry.',
       });
